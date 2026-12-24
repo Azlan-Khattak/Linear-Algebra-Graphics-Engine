@@ -807,7 +807,7 @@ def analyze_matrix(A: np.ndarray, tol: float = DEFAULT_TOL) -> MatrixDiagnostics
                 "status": is_invertible,
             },
             {
-                "id": "IMT (o-p)",
+                "id": "IMT (o, p, r)",
                 "section": "Sec 2.9",
                 "statement": f"rank(A) = dim(Col A) = {n} and dim(Nul A) = 0.",
                 "status": (rank == n and nullity == 0),

@@ -37,7 +37,6 @@ from src.transforms import (
     TransformStep,
     apply_perspective_projection,
     apply_transform,
-    commutator_check,
     compose_reversed,
     compose_transforms,
     custom_affine_2d,
@@ -1334,7 +1333,7 @@ with tab_mat:
     with m_col2:
         with st.container(border=True):
             st.markdown("#### Partitioned Block Form (Sec 2.4)")
-            st.caption("Affine block structure $M = \\begin{bmatrix} A & \\mathbf{b} \\\\ \\mathbf{0}^T & 1 \\end{bmatrix}$.")
+            st.caption("Affine block structure: linear block $A$, translation vector $\\mathbf{b}$, and bottom row $[\\mathbf{0}^T \\quad 1]$.")
             st.latex(
                 rf"A = {format_matrix_latex(A_linear)}, \qquad \mathbf{{b}} = {format_vector_latex(b_trans)}"
             )
@@ -1349,10 +1348,6 @@ with tab_mat:
 
     if len(active_pipeline) >= 2 and M_reversed is not None:
         with st.expander("Non-Commutativity Comparison: Forward vs. Reversed Order (Sec 2.1)", expanded=False):
-            comm = commutator_check(
-                active_pipeline[0].matrix,
-                compose_transforms(active_pipeline[1:], dim),
-            )
             diff_mat = clean_matrix(M_composite - M_reversed)
             max_d = float(np.max(np.abs(diff_mat)))
             if max_d <= 1e-8:
