@@ -219,9 +219,11 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# Streamlit
-.streamlit/secrets.toml
-!.streamlit/config.toml
+# Frontend (Node / Vite)
+node_modules/
+frontend/dist/
+.env.local
+.env.*.local
 
 # OS generated files
 .DS_Store

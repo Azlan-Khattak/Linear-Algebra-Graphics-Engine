@@ -1,4 +1,4 @@
-"""2D and 3D Geometric Wireframe Data Matrices D and Custom Shape Parsers.
+"""2D and 3D Geometric Wireframe Data Matrices D and Custom/SVG/OBJ Parsers.
 
 Academic Scope (Lay, Lay, & McDonald, 5th Ed., Sec 2.7):
     Every geometric object is represented as an Object Data Matrix D whose
@@ -10,7 +10,8 @@ Academic Scope (Lay, Lay, & McDonald, 5th Ed., Sec 2.7):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -27,7 +28,6 @@ class ShapeObject:
     edges: list[tuple[int, int]]
     vertex_labels: list[str]
     description: str = ""
-    faces: list[list[int]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -120,24 +120,24 @@ def make_unit_square() -> ShapeObject:
 def make_asymmetric_house_2d() -> ShapeObject:
     """2D house with off-center chimney and door so orientation is unmistakable."""
     pts = [
-        (0.0, 0.0),   # 0: bottom-left
-        (2.0, 0.0),   # 1: bottom-right
-        (2.0, 1.5),   # 2: right eaves
-        (1.6, 1.9),   # 3: chimney base right
-        (1.6, 2.5),   # 4: chimney top right
-        (1.3, 2.5),   # 5: chimney top left
-        (1.3, 2.2),   # 6: chimney base left
-        (1.0, 2.5),   # 7: roof apex
-        (0.0, 1.5),   # 8: left eaves
-        (0.35, 0.0),  # 9: door bottom-left
-        (0.35, 0.8),  # 10: door top-left
-        (0.85, 0.8),  # 11: door top-right
-        (0.85, 0.0),  # 12: door bottom-right
+        (0.0, 0.0),
+        (2.0, 0.0),
+        (2.0, 1.5),
+        (1.6, 1.9),
+        (1.6, 2.5),
+        (1.3, 2.5),
+        (1.3, 2.2),
+        (1.0, 2.5),
+        (0.0, 1.5),
+        (0.35, 0.0),
+        (0.35, 0.8),
+        (0.85, 0.8),
+        (0.85, 0.0),
     ]
     edges = [
         (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (8, 0),
-        (8, 2),  # roofline beam
-        (9, 10), (10, 11), (11, 12),  # doorway
+        (8, 2),
+        (9, 10), (10, 11), (11, 12),
     ]
     coords = np.array(pts, dtype=np.float64).T
     return ShapeObject(
@@ -196,34 +196,26 @@ def make_arrow_2d() -> ShapeObject:
 
 def make_house_3d() -> ShapeObject:
     """Classic 3D wireframe house with pitched roof (Lay Sec 2.7 style)."""
-    # Positioned with x in [-1, 1], y in [-1, 1.8], z in [-1.5, 1.5]
     pts = [
-        # Front face (z = +1.5): indices 0..4
-        (-1.0, -1.0, 1.5),   # 0: front-bottom-left
-        (1.0, -1.0, 1.5),    # 1: front-bottom-right
-        (1.0, 0.8, 1.5),     # 2: front-top-right
-        (0.0, 1.8, 1.5),     # 3: front-roof-peak
-        (-1.0, 0.8, 1.5),    # 4: front-top-left
-        # Back face (z = -1.5): indices 5..9
-        (-1.0, -1.0, -1.5),  # 5: back-bottom-left
-        (1.0, -1.0, -1.5),   # 6: back-bottom-right
-        (1.0, 0.8, -1.5),    # 7: back-top-right
-        (0.0, 1.8, -1.5),    # 8: back-roof-peak
-        (-1.0, 0.8, -1.5),   # 9: back-top-left
-        # Front door accent (z = +1.5): indices 10..13
-        (-0.3, -1.0, 1.5),   # 10
-        (-0.3, 0.0, 1.5),    # 11
-        (0.3, 0.0, 1.5),     # 12
-        (0.3, -1.0, 1.5),    # 13
+        (-1.0, -1.0, 1.5),
+        (1.0, -1.0, 1.5),
+        (1.0, 0.8, 1.5),
+        (0.0, 1.8, 1.5),
+        (-1.0, 0.8, 1.5),
+        (-1.0, -1.0, -1.5),
+        (1.0, -1.0, -1.5),
+        (1.0, 0.8, -1.5),
+        (0.0, 1.8, -1.5),
+        (-1.0, 0.8, -1.5),
+        (-0.3, -1.0, 1.5),
+        (-0.3, 0.0, 1.5),
+        (0.3, 0.0, 1.5),
+        (0.3, -1.0, 1.5),
     ]
     edges = [
-        # Front polygon
         (0, 1), (1, 2), (2, 3), (3, 4), (4, 0),
-        # Back polygon
         (5, 6), (6, 7), (7, 8), (8, 9), (9, 5),
-        # Connecting depth ribs
         (0, 5), (1, 6), (2, 7), (3, 8), (4, 9),
-        # Front doorway
         (10, 11), (11, 12), (12, 13),
     ]
     coords = np.array(pts, dtype=np.float64).T
@@ -243,19 +235,19 @@ def make_house_3d() -> ShapeObject:
 def make_centered_cube() -> ShapeObject:
     """3D cube centered at the origin with side length 2 ([-1, 1]^3)."""
     pts = [
-        (-1.0, -1.0, -1.0),  # 0
-        (1.0, -1.0, -1.0),   # 1
-        (1.0, 1.0, -1.0),    # 2
-        (-1.0, 1.0, -1.0),   # 3
-        (-1.0, -1.0, 1.0),   # 4
-        (1.0, -1.0, 1.0),    # 5
-        (1.0, 1.0, 1.0),     # 6
-        (-1.0, 1.0, 1.0),    # 7
+        (-1.0, -1.0, -1.0),
+        (1.0, -1.0, -1.0),
+        (1.0, 1.0, -1.0),
+        (-1.0, 1.0, -1.0),
+        (-1.0, -1.0, 1.0),
+        (1.0, -1.0, 1.0),
+        (1.0, 1.0, 1.0),
+        (-1.0, 1.0, 1.0),
     ]
     edges = [
-        (0, 1), (1, 2), (2, 3), (3, 0),  # back face
-        (4, 5), (5, 6), (6, 7), (7, 4),  # front face
-        (0, 4), (1, 5), (2, 6), (3, 7),  # connecting edges
+        (0, 1), (1, 2), (2, 3), (3, 0),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+        (0, 4), (1, 5), (2, 6), (3, 7),
     ]
     coords = np.array(pts, dtype=np.float64).T
     return ShapeObject(
@@ -299,11 +291,11 @@ def make_unit_cube_3d() -> ShapeObject:
 def make_square_pyramid_3d() -> ShapeObject:
     """5-vertex 3D square pyramid."""
     pts = [
-        (-1.0, -1.0, -1.0),  # 0: base
-        (1.0, -1.0, -1.0),   # 1
-        (1.0, -1.0, 1.0),    # 2
-        (-1.0, -1.0, 1.0),   # 3
-        (0.0, 1.4, 0.0),     # 4: apex
+        (-1.0, -1.0, -1.0),
+        (1.0, -1.0, -1.0),
+        (1.0, -1.0, 1.0),
+        (-1.0, -1.0, 1.0),
+        (0.0, 1.4, 0.0),
     ]
     edges = [
         (0, 1), (1, 2), (2, 3), (3, 0),
@@ -322,7 +314,6 @@ def make_square_pyramid_3d() -> ShapeObject:
 
 def make_l_block_3d() -> ShapeObject:
     """Asymmetric 3D L-shaped block so 3D non-commutativity R_x R_y != R_y R_x pops visually."""
-    # Front L-profile at z = +0.5 (indices 0..5), Back L-profile at z = -0.5 (indices 6..11)
     profile = [
         (0.0, 0.0),
         (2.0, 0.0),
@@ -352,7 +343,7 @@ def make_l_block_3d() -> ShapeObject:
 
 
 # ---------------------------------------------------------------------------
-# Shape Catalog & Custom Polygon Parser
+# Shape Catalog & Custom / SVG / OBJ Parsers
 # ---------------------------------------------------------------------------
 
 
@@ -384,12 +375,7 @@ def parse_custom_polygon(
     closed: bool = True,
     name: str = "Custom 2D Polygon",
 ) -> ShapeObject:
-    """Parse user-entered 2D vertices into a ShapeObject.
-
-    Accepts semicolon-separated or newline-separated ``x, y`` pairs, e.g.:
-        ``0,0; 2,0; 2,1; 1,2; 0,1``
-    or one ``x, y`` pair per line. Optional parentheses ``(x, y)`` are allowed.
-    """
+    """Parse user-entered 2D vertices into a ShapeObject."""
     if not text or not text.strip():
         raise ValueError("Please enter at least 2 vertices formatted as 'x, y'.")
 
@@ -400,7 +386,6 @@ def parse_custom_polygon(
         cleaned = token.strip("()[] ")
         parts = [p.strip() for p in cleaned.split(",") if p.strip() != ""]
         if len(parts) != 2:
-            # Allow whitespace separation if no comma was given
             parts = cleaned.split()
         if len(parts) != 2:
             raise ValueError(
@@ -437,39 +422,239 @@ def parse_custom_polygon(
     )
 
 
-def build_wireframe_segments_2d(
-    D_hom: np.ndarray,
-    edges: list[tuple[int, int]],
-) -> tuple[list[float | None], list[float | None]]:
-    """Build Plotly-ready x, y coordinate lists with None separators per edge."""
-    coords = from_homogeneous(D_hom)
-    xs: list[float | None] = []
-    ys: list[float | None] = []
-    for u, v in edges:
-        x1, y1 = float(coords[0, u]), float(coords[1, u])
-        x2, y2 = float(coords[0, v]), float(coords[1, v])
-        if np.isnan(x1) or np.isnan(y1) or np.isnan(x2) or np.isnan(y2):
-            continue
-        xs.extend([x1, x2, None])
-        ys.extend([y1, y2, None])
-    return xs, ys
+_SVG_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
 
 
-def build_wireframe_segments_3d(
-    D_hom: np.ndarray,
-    edges: list[tuple[int, int]],
-) -> tuple[list[float | None], list[float | None], list[float | None]]:
-    """Build Plotly-ready x, y, z coordinate lists with None separators per edge."""
-    coords = from_homogeneous(D_hom)
-    xs: list[float | None] = []
-    ys: list[float | None] = []
-    zs: list[float | None] = []
-    for u, v in edges:
-        p1 = coords[:, u]
-        p2 = coords[:, v]
-        if np.any(np.isnan(p1)) or np.any(np.isnan(p2)):
+def _parse_svg_d_string(d_str: str) -> tuple[list[tuple[float, float]], list[tuple[int, int]]]:
+    """Parse an SVG path `d` attribute into 2D vertices and wireframe edges."""
+    tokens = _SVG_TOKEN_RE.findall(d_str)
+    pts: list[tuple[float, float]] = []
+    edges: list[tuple[int, int]] = []
+
+    idx = 0
+    cmd = ""
+    cx, cy = 0.0, 0.0
+    subpath_start_idx: int | None = None
+    prev_idx: int | None = None
+
+    def _add_pt(x: float, y: float, connect: bool) -> int:
+        nonlocal prev_idx
+        new_i = len(pts)
+        pts.append((x, y))
+        if connect and prev_idx is not None:
+            edges.append((prev_idx, new_i))
+        prev_idx = new_i
+        return new_i
+
+    def _next_num() -> float:
+        nonlocal idx
+        if idx >= len(tokens):
+            raise ValueError("Unexpected end of SVG path data.")
+        val = float(tokens[idx])
+        idx += 1
+        return val
+
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok.isalpha():
+            cmd = tok
+            idx += 1
+        elif not cmd:
+            raise ValueError(f"Expected SVG path command before {tok!r}.")
+
+        if cmd in ("M", "m"):
+            x, y = _next_num(), _next_num()
+            if cmd == "m":
+                x, y = cx + x, cy + y
+            cx, cy = x, y
+            subpath_start_idx = _add_pt(cx, cy, connect=False)
+            # Subsequent implicit coordinates after M/m are treated as L/l
+            cmd = "L" if cmd == "M" else "l"
+        elif cmd in ("L", "l"):
+            x, y = _next_num(), _next_num()
+            if cmd == "l":
+                x, y = cx + x, cy + y
+            cx, cy = x, y
+            _add_pt(cx, cy, connect=True)
+        elif cmd in ("H", "h"):
+            x = _next_num()
+            cx = cx + x if cmd == "h" else x
+            _add_pt(cx, cy, connect=True)
+        elif cmd in ("V", "v"):
+            y = _next_num()
+            cy = cy + y if cmd == "v" else y
+            _add_pt(cx, cy, connect=True)
+        elif cmd in ("Q", "q"):
+            x1, y1 = _next_num(), _next_num()
+            x2, y2 = _next_num(), _next_num()
+            if cmd == "q":
+                x1, y1 = cx + x1, cy + y1
+                x2, y2 = cx + x2, cy + y2
+            p0x, p0y = cx, cy
+            for step in range(1, 7):
+                t = step / 6.0
+                mt = 1.0 - t
+                px = mt * mt * p0x + 2 * mt * t * x1 + t * t * x2
+                py = mt * mt * p0y + 2 * mt * t * y1 + t * t * y2
+                _add_pt(px, py, connect=True)
+            cx, cy = x2, y2
+        elif cmd in ("C", "c"):
+            x1, y1 = _next_num(), _next_num()
+            x2, y2 = _next_num(), _next_num()
+            x3, y3 = _next_num(), _next_num()
+            if cmd == "c":
+                x1, y1 = cx + x1, cy + y1
+                x2, y2 = cx + x2, cy + y2
+                x3, y3 = cx + x3, cy + y3
+            p0x, p0y = cx, cy
+            for step in range(1, 9):
+                t = step / 8.0
+                mt = 1.0 - t
+                px = (mt**3) * p0x + 3 * (mt**2) * t * x1 + 3 * mt * (t**2) * x2 + (t**3) * x3
+                py = (mt**3) * p0y + 3 * (mt**2) * t * y1 + 3 * mt * (t**2) * y2 + (t**3) * y3
+                _add_pt(px, py, connect=True)
+            cx, cy = x3, y3
+        elif cmd in ("Z", "z"):
+            if subpath_start_idx is not None and prev_idx is not None and prev_idx != subpath_start_idx:
+                edges.append((prev_idx, subpath_start_idx))
+                cx, cy = pts[subpath_start_idx]
+                prev_idx = subpath_start_idx
+            cmd = ""
+        else:
+            raise ValueError(f"Unsupported SVG path command {cmd!r}.")
+
+    return pts, edges
+
+
+def parse_svg_path(
+    svg_text: str,
+    name: str = "Imported SVG Shape",
+    normalize: bool = True,
+) -> ShapeObject:
+    """Parse 2D wireframe from SVG markup (<path>, <polygon>, <polyline>) or bare path `d` string."""
+    if not svg_text or not svg_text.strip():
+        raise ValueError("SVG input is empty.")
+
+    raw = svg_text.strip()
+    all_pts: list[tuple[float, float]] = []
+    all_edges: list[tuple[int, int]] = []
+
+    path_matches = re.findall(r'\bd\s*=\s*["\']([^"\']+)["\']', raw)
+    poly_matches = re.findall(r'<(polygon|polyline)[^>]*\bpoints\s*=\s*["\']([^"\']+)["\']', raw, flags=re.IGNORECASE)
+
+    if path_matches or poly_matches:
+        for d_str in path_matches:
+            pts, edges = _parse_svg_d_string(d_str)
+            offset = len(all_pts)
+            all_pts.extend(pts)
+            all_edges.extend((u + offset, v + offset) for u, v in edges)
+
+        for tag, pts_str in poly_matches:
+            nums = [float(x) for x in re.findall(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", pts_str)]
+            if len(nums) >= 4:
+                offset = len(all_pts)
+                pairs = [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
+                all_pts.extend(pairs)
+                n_p = len(pairs)
+                for i in range(n_p - 1):
+                    all_edges.append((offset + i, offset + i + 1))
+                if tag.lower() == "polygon" and n_p >= 3:
+                    all_edges.append((offset + n_p - 1, offset))
+    else:
+        # Treat as raw SVG path `d` string
+        all_pts, all_edges = _parse_svg_d_string(raw)
+
+    if len(all_pts) < 2 or not all_edges:
+        raise ValueError("Could not extract a valid 2D wireframe from the provided SVG data.")
+
+    coords = np.array(all_pts, dtype=np.float64).T
+    # Flip SVG y-down coordinates to standard mathematical y-up coordinates
+    coords[1, :] = -coords[1, :]
+
+    if normalize:
+        center = 0.5 * (np.min(coords, axis=1, keepdims=True) + np.max(coords, axis=1, keepdims=True))
+        coords = coords - center
+        span = float(np.max(np.abs(coords)))
+        if span > DEFAULT_TOL:
+            coords = (coords / span) * 2.0
+
+    return ShapeObject(
+        name=name,
+        dim=2,
+        vertices=to_homogeneous(coords),
+        edges=all_edges,
+        vertex_labels=[f"s{i + 1}" for i in range(coords.shape[1])],
+        description=f"Imported 2D SVG wireframe with {coords.shape[1]} vertices and {len(all_edges)} edges.",
+    )
+
+
+def parse_obj_mesh(
+    obj_text: str,
+    name: str = "Imported 3D OBJ",
+    normalize: bool = True,
+    max_vertices: int = 1500,
+) -> ShapeObject:
+    """Parse a Wavefront .obj 3D wireframe mesh into a 4xV ShapeObject."""
+    if not obj_text or not obj_text.strip():
+        raise ValueError("OBJ input is empty.")
+
+    verts: list[tuple[float, float, float]] = []
+    edge_set: set[tuple[int, int]] = set()
+
+    for raw_line in obj_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
             continue
-        xs.extend([float(p1[0]), float(p2[0]), None])
-        ys.extend([float(p1[1]), float(p2[1]), None])
-        zs.extend([float(p1[2]), float(p2[2]), None])
-    return xs, ys, zs
+        parts = line.split()
+        tag = parts[0]
+
+        if tag == "v" and len(parts) >= 4:
+            if len(verts) >= max_vertices:
+                raise ValueError(
+                    f"OBJ exceeds interactive limit of {max_vertices} vertices. "
+                    "Please upload a simplified low-poly wireframe mesh."
+                )
+            verts.append((float(parts[1]), float(parts[2]), float(parts[3])))
+        elif tag in ("f", "l") and len(parts) >= 3:
+            indices: list[int] = []
+            for tok in parts[1:]:
+                v_str = tok.split("/")[0]
+                if not v_str:
+                    continue
+                raw_idx = int(v_str)
+                resolved = raw_idx - 1 if raw_idx > 0 else len(verts) + raw_idx
+                if 0 <= resolved < len(verts):
+                    indices.append(resolved)
+            n_idx = len(indices)
+            if n_idx >= 2:
+                limit = n_idx if tag == "f" else n_idx - 1
+                for i in range(limit):
+                    u = indices[i]
+                    v = indices[(i + 1) % n_idx]
+                    if u != v:
+                        edge_set.add((min(u, v), max(u, v)))
+
+    if len(verts) < 2:
+        raise ValueError("OBJ file must contain at least 2 valid 'v x y z' vertices.")
+
+    edges = sorted(edge_set)
+    if not edges:
+        # Fallback: connect sequential vertices if no faces/lines were provided
+        edges = [(i, i + 1) for i in range(len(verts) - 1)]
+
+    coords = np.array(verts, dtype=np.float64).T
+    if normalize:
+        center = 0.5 * (np.min(coords, axis=1, keepdims=True) + np.max(coords, axis=1, keepdims=True))
+        coords = coords - center
+        span = float(np.max(np.abs(coords)))
+        if span > DEFAULT_TOL:
+            coords = (coords / span) * 1.6
+
+    return ShapeObject(
+        name=name,
+        dim=3,
+        vertices=to_homogeneous(coords),
+        edges=edges,
+        vertex_labels=[f"v{i + 1}" for i in range(coords.shape[1])],
+        description=f"Imported 3D OBJ wireframe with {coords.shape[1]} vertices and {len(edges)} edges.",
+    )
