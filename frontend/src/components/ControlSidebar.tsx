@@ -1,7 +1,12 @@
-import { FileUp, Plus, Sliders, Upload } from 'lucide-react';
+import { Crosshair, FileUp, GitBranch, Plus, Repeat, Sliders, Upload } from 'lucide-react';
 import { useState } from 'react';
 import { apiClient } from '../api/client';
-import type { Dimension, ShapePayload, TransformSpec } from '../types/linearAlgebra';
+import type {
+  Dimension,
+  NonlinearMapType,
+  ShapePayload,
+  TransformSpec,
+} from '../types/linearAlgebra';
 
 interface ControlSidebarProps {
   dim: Dimension;
@@ -11,6 +16,7 @@ interface ControlSidebarProps {
   onSelectBuiltinShape: (name: string) => void;
   onSetCustomShape: (shape: ShapePayload) => void;
   onAddStep: (step: Omit<TransformSpec, 'id'>) => void;
+  onAddStepGroup: (steps: Array<Omit<TransformSpec, 'id'>>, groupLabel: string) => void;
   applyInverse: boolean;
   onToggleInverse: (v: boolean) => void;
   showBasis: boolean;
@@ -19,10 +25,24 @@ interface ControlSidebarProps {
   onToggleGrid: (v: boolean) => void;
   showSubspaces: boolean;
   onToggleSubspaces: (v: boolean) => void;
+  showLinComb: boolean;
+  onToggleLinComb: (v: boolean) => void;
+  pivotPinEnabled: boolean;
+  onTogglePivotPin: (v: boolean) => void;
+  pivotPoint: [number, number];
+  onChangePivotPoint: (pt: [number, number]) => void;
+  iterateEnabled: boolean;
+  onToggleIterate: (v: boolean) => void;
+  iterateK: number;
+  onChangeIterateK: (k: number) => void;
+  onLoadMigrationPreset: () => void;
+  nonlinearMap: NonlinearMapType | 'off';
+  onChangeNonlinearMap: (m: NonlinearMapType | 'off') => void;
   showPerspective: boolean;
   onTogglePerspective: (v: boolean) => void;
   cameraD: number;
   onChangeCameraD: (v: number) => void;
+  activeShapeVertices?: number[][];
 }
 
 const SAMPLE_SVG = `<svg viewBox="0 0 100 100"><path d="M 50 5 L 63 38 L 98 38 L 70 59 L 80 93 L 50 72 L 20 93 L 30 59 L 2 38 L 37 38 Z"/></svg>`;
@@ -36,6 +56,7 @@ export function ControlSidebar({
   onSelectBuiltinShape,
   onSetCustomShape,
   onAddStep,
+  onAddStepGroup,
   applyInverse,
   onToggleInverse,
   showBasis,
@@ -44,10 +65,24 @@ export function ControlSidebar({
   onToggleGrid,
   showSubspaces,
   onToggleSubspaces,
+  showLinComb,
+  onToggleLinComb,
+  pivotPinEnabled,
+  onTogglePivotPin,
+  pivotPoint,
+  onChangePivotPoint,
+  iterateEnabled,
+  onToggleIterate,
+  iterateK,
+  onChangeIterateK,
+  onLoadMigrationPreset,
+  nonlinearMap,
+  onChangeNonlinearMap,
   showPerspective,
   onTogglePerspective,
   cameraD,
   onChangeCameraD,
+  activeShapeVertices,
 }: ControlSidebarProps) {
   // Custom asset import UI
   const [importOpen, setImportOpen] = useState(false);
@@ -86,6 +121,10 @@ export function ControlSidebar({
     [0, 1, 0],
     [0, 0, 1],
   ]);
+
+  // 3D Pivot mode
+  const [pivot3dMode, setPivot3dMode] = useState<'origin' | 'centroid' | 'custom'>('centroid');
+  const [pivot3dCustom, setPivot3dCustom] = useState<[number, number, number]>([1, 0, 0]);
 
   const handleImportSubmit = async () => {
     setImportError(null);
@@ -175,6 +214,47 @@ export function ControlSidebar({
       } else {
         onAddStep({ type: 'custom', label: 'Custom 3D Affine', params: { A: c3, b: [0, 0, 0] } });
       }
+    }
+  };
+
+  const handleInsertPivotSandwich = (kind: 'rotate' | 'scale') => {
+    if (dim === 2) {
+      const [px, py] = pivotPoint;
+      const midStep: Omit<TransformSpec, 'id'> =
+        kind === 'rotate'
+          ? { type: 'rotate', label: `Rotate ${angle2d}°`, params: { angle: angle2d } }
+          : { type: 'scale', label: `Scale (${sx2d}, ${sy2d})`, params: { sx: sx2d, sy: sy2d } };
+      onAddStepGroup(
+        [
+          { type: 'translate', label: `Translate (${(-px).toFixed(1)}, ${(-py).toFixed(1)})`, params: { tx: -px, ty: -py } },
+          midStep,
+          { type: 'translate', label: `Translate (${px.toFixed(1)}, ${py.toFixed(1)})`, params: { tx: px, ty: py } },
+        ],
+        `${kind === 'rotate' ? `Rotate ${angle2d}°` : 'Scale'} About p(${px.toFixed(1)}, ${py.toFixed(1)})`,
+      );
+    } else {
+      let center: [number, number, number] = [0, 0, 0];
+      if (pivot3dMode === 'centroid' && activeShapeVertices && activeShapeVertices[0]?.length) {
+        const n = activeShapeVertices[0].length;
+        const avg = (r: number) =>
+          Number((activeShapeVertices[r].reduce((a, b) => a + b, 0) / n).toFixed(2));
+        center = [avg(0), avg(1), avg(2)];
+      } else if (pivot3dMode === 'custom') {
+        center = pivot3dCustom;
+      }
+      const [px, py, pz] = center;
+      const midStep: Omit<TransformSpec, 'id'> =
+        kind === 'rotate'
+          ? { type: 'rotate_y', label: `Rotate Y ${angle3d}°`, params: { angle: angle3d } }
+          : { type: 'scale', label: `Scale (${s3.sx}, ${s3.sy}, ${s3.sz})`, params: { ...s3 } };
+      onAddStepGroup(
+        [
+          { type: 'translate', label: `Translate (${-px}, ${-py}, ${-pz})`, params: { tx: -px, ty: -py, tz: -pz } },
+          midStep,
+          { type: 'translate', label: `Translate (${px}, ${py}, ${pz})`, params: { tx: px, ty: py, tz: pz } },
+        ],
+        `3D ${kind === 'rotate' ? 'Rotate' : 'Scale'} About (${px}, ${py}, ${pz})`,
+      );
     }
   };
 
@@ -559,16 +639,109 @@ export function ControlSidebar({
           <Plus className="w-4 h-4" />
           <span>Add to Pipeline</span>
         </button>
+
+        {/* Pivot-Point Sandwich T(p) L T(-p) */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1">
+              <Crosshair className="w-3.5 h-3.5 text-amber-500" />
+              Pivot Sandwich T(p)LT(−p)
+            </span>
+            {dim === 2 && (
+              <label className="inline-flex items-center gap-1 cursor-pointer font-normal">
+                <input
+                  type="checkbox"
+                  checked={pivotPinEnabled}
+                  onChange={(e) => onTogglePivotPin(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                <span>Pin p</span>
+              </label>
+            )}
+          </div>
+
+          {dim === 2 && pivotPinEnabled && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="number"
+                step={0.5}
+                value={pivotPoint[0]}
+                onChange={(e) => onChangePivotPoint([Number(e.target.value), pivotPoint[1]])}
+                className={inputCls}
+                aria-label="Pivot X"
+              />
+              <input
+                type="number"
+                step={0.5}
+                value={pivotPoint[1]}
+                onChange={(e) => onChangePivotPoint([pivotPoint[0], Number(e.target.value)])}
+                className={inputCls}
+                aria-label="Pivot Y"
+              />
+            </div>
+          )}
+
+          {dim === 3 && (
+            <div className="space-y-1.5">
+              <select
+                value={pivot3dMode}
+                onChange={(e) => setPivot3dMode(e.target.value as 'origin' | 'centroid' | 'custom')}
+                className={inputCls}
+              >
+                <option value="centroid">Pivot: Mesh Centroid</option>
+                <option value="origin">Pivot: Origin (0,0,0)</option>
+                <option value="custom">Pivot: Custom (x,y,z)</option>
+              </select>
+              {pivot3dMode === 'custom' && (
+                <div className="grid grid-cols-3 gap-1">
+                  {([0, 1, 2] as const).map((i) => (
+                    <input
+                      key={i}
+                      type="number"
+                      step={0.5}
+                      value={pivot3dCustom[i]}
+                      onChange={(e) => {
+                        const next: [number, number, number] = [...pivot3dCustom];
+                        next[i] = Number(e.target.value);
+                        setPivot3dCustom(next);
+                      }}
+                      className={inputCls}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(dim === 3 || pivotPinEnabled) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleInsertPivotSandwich('rotate')}
+                className="py-1 px-2 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition"
+              >
+                Rotate About p
+              </button>
+              <button
+                type="button"
+                onClick={() => handleInsertPivotSandwich('scale')}
+                className="py-1 px-2 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 transition"
+              >
+                Scale About p
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
-      {/* 3. Display & Inverse Controls */}
+      {/* 3. Display, Pedagogy Overlays & Undo Controls */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-2.5">
         <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           <Sliders className="w-3.5 h-3.5" />
-          <span>3. Display &amp; Undo Controls</span>
+          <span>3. Display &amp; Pedagogy Lab</span>
         </div>
 
-        <label className="flex items-center justify-between text-xs cursor-pointer py-1">
+        <label className="flex items-center justify-between text-xs cursor-pointer py-0.5">
           <span className="font-medium text-slate-700 dark:text-slate-200">Apply Inverse Undo (M⁻¹)</span>
           <input
             type="checkbox"
@@ -578,7 +751,7 @@ export function ControlSidebar({
           />
         </label>
 
-        <label className="flex items-center justify-between text-xs cursor-pointer py-1">
+        <label className="flex items-center justify-between text-xs cursor-pointer py-0.5">
           <span className="text-slate-600 dark:text-slate-300">
             Show Basis Vectors {dim === 2 && <span className="text-[10px] text-blue-500">(draggable)</span>}
           </span>
@@ -591,8 +764,8 @@ export function ControlSidebar({
         </label>
 
         {dim === 2 && (
-          <label className="flex items-center justify-between text-xs cursor-pointer py-1">
-            <span className="text-slate-600 dark:text-slate-300">Show Deforming Grid</span>
+          <label className="flex items-center justify-between text-xs cursor-pointer py-0.5">
+            <span className="text-slate-600 dark:text-slate-300">Show Deforming Grid (G)</span>
             <input
               type="checkbox"
               checked={showGrid}
@@ -602,7 +775,7 @@ export function ControlSidebar({
           </label>
         )}
 
-        <label className="flex items-center justify-between text-xs cursor-pointer py-1">
+        <label className="flex items-center justify-between text-xs cursor-pointer py-0.5">
           <span className="text-slate-600 dark:text-slate-300">Show Col(A) / Nul(A)</span>
           <input
             type="checkbox"
@@ -612,8 +785,84 @@ export function ControlSidebar({
           />
         </label>
 
+        {dim === 2 && (
+          <label className="flex items-center justify-between text-xs cursor-pointer py-0.5">
+            <span className="font-medium text-purple-700 dark:text-purple-300">
+              Linear Comb. / Solve Ax = b
+            </span>
+            <input
+              type="checkbox"
+              checked={showLinComb}
+              onChange={(e) => onToggleLinComb(e.target.checked)}
+              className="h-4 w-4 accent-purple-600 rounded"
+            />
+          </label>
+        )}
+
+        {/* Matrix Powers / Iteration Trail (M^k, Sec 1.10 & 2.1) */}
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <label className="flex items-center justify-between text-xs cursor-pointer">
+            <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+              <Repeat className="w-3.5 h-3.5 text-blue-600" />
+              Iterate Mᵏ Trail (Sec 1.10)
+            </span>
+            <input
+              type="checkbox"
+              checked={iterateEnabled}
+              onChange={(e) => onToggleIterate(e.target.checked)}
+              className="h-4 w-4 accent-blue-600 rounded"
+            />
+          </label>
+          {iterateEnabled && (
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-500">Powers k (M¹…Mᵏ)</span>
+                <span className="font-mono font-bold text-blue-600">k = {iterateK}</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={20}
+                step={1}
+                value={iterateK}
+                onChange={(e) => onChangeIterateK(Number(e.target.value))}
+                className="w-full accent-blue-600"
+              />
+            </div>
+          )}
+          {dim === 2 && (
+            <button
+              type="button"
+              onClick={onLoadMigrationPreset}
+              className="w-full py-1 px-2 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 transition"
+            >
+              Sec 1.10 Migration Equilibrium Preset
+            </button>
+          )}
+        </div>
+
+        {/* Non-Linear Comparison Overlay (Sec 1.8) */}
+        {dim === 2 && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+            <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              <GitBranch className="w-3.5 h-3.5 text-purple-500" />
+              <span>Non-Linear Compare (Sec 1.8)</span>
+            </div>
+            <select
+              value={nonlinearMap}
+              onChange={(e) => onChangeNonlinearMap(e.target.value as NonlinearMapType | 'off')}
+              className={inputCls}
+            >
+              <option value="off">Off (Linear Transformation)</option>
+              <option value="quadratic_y">Quadratic Warp (x₁, x₂²)</option>
+              <option value="abs_y">Absolute Fold (x₁, |x₂|)</option>
+              <option value="raw_shift">Raw Affine Shift Ax + b</option>
+            </select>
+          </div>
+        )}
+
         {dim === 3 && (
-          <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
             <label className="flex items-center justify-between text-xs cursor-pointer py-1">
               <span className="font-medium text-slate-700 dark:text-slate-200">3D Perspective Projection</span>
               <input

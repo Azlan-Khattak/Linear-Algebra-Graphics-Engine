@@ -35,12 +35,13 @@ class EvaluateRequest(BaseModel):
     dim: Literal[2, 3] = 2
     shape_name: str | None = None
     custom_shape: ShapePayload | None = None
-    steps: list[TransformSpec] = Field(default_factory=list)
+    steps: list[TransformSpec] = Field(default_factory=list, max_length=25)
     apply_inverse: bool = False
     show_perspective: bool = False
     camera_d: float = Field(default=8.0, gt=0.1, le=100.0)
     pivoting: PivotingLiteral = "partial"
     trace_target: TraceTargetLiteral = "inverse_M"
+    exact_rational: bool = False
     span_query_b: list[float] | None = None
 
 
@@ -139,6 +140,7 @@ class RowOpStepResponse(BaseModel):
     notation: str
     description: str
     matrix: list[list[float]]
+    matrix_str: list[list[str]] | None = None
     latex: str
     flops: int
 
@@ -151,6 +153,7 @@ class TraceResponse(BaseModel):
     aug_col: int | None
     total_flops: int
     summary: str
+    exact_rational: bool = False
     steps: list[RowOpStepResponse]
 
 
@@ -192,6 +195,8 @@ class EvaluateResponse(BaseModel):
     diagnostics: DiagnosticsResponse
     trace: TraceResponse
     span_solution: SolveResponse | None
+    compute_time_ms: float = 0.0
+    total_flops: int = 0
 
 
 class SolveRequest(BaseModel):
@@ -223,6 +228,17 @@ class ParseObjRequest(BaseModel):
 class PrecisionLabRequest(BaseModel):
     A: list[list[float]]
     b: list[float]
+    exact_rational: bool = True
+
+
+class ExactRationalSummary(BaseModel):
+    is_consistent: bool
+    solution_type: str
+    solution_str: list[str] | None
+    solution_float: list[float] | None
+    solution_latex: str
+    naive_error_vs_exact: float | None
+    partial_error_vs_exact: float | None
 
 
 class PivotingRunSummary(BaseModel):
@@ -242,6 +258,7 @@ class PrecisionLabResponse(BaseModel):
     b_latex: str
     naive: PivotingRunSummary
     partial: PivotingRunSummary
+    exact: ExactRationalSummary | None = None
     insight: str
 
 
@@ -282,3 +299,214 @@ class ChallengeValidateResponse(BaseModel):
     passed: bool
     feedback: str
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1 New Endpoint Schemas (LU, Elementary, Rectangular, Iterate, Non-Linear)
+# ---------------------------------------------------------------------------
+
+
+class LURequest(BaseModel):
+    """PA = LU factorization + optional triangular solve & multi-RHS benchmark (Sec 2.5)."""
+
+    A: list[list[float]] = Field(..., min_length=1, max_length=12)
+    b: list[float] | None = None
+    pivoting: bool = True
+    rhs_counts: list[int] = Field(default_factory=lambda: [1, 10, 50, 100, 250, 500])
+
+
+class TriangularSolveStepResponse(BaseModel):
+    step_num: int
+    phase: str
+    variable: str
+    equation: str
+    value: float
+    flops: int
+
+
+class LUSolveResponse(BaseModel):
+    is_singular: bool
+    b: list[float]
+    b_latex: str
+    Pb: list[float]
+    Pb_latex: str
+    y: list[float] | None
+    y_latex: str | None
+    x: list[float] | None
+    x_latex: str | None
+    residual_inf: float | None
+    flops: int
+    steps: list[TriangularSolveStepResponse]
+
+
+class LUFlopPoint(BaseModel):
+    rhs_count: int
+    repeated_ge_flops: int
+    lu_total_flops: int
+    speedup: float
+
+
+class LUFlopBenchmarkResponse(BaseModel):
+    n: int
+    lu_factor_flops: int
+    single_ge_flops: int
+    single_tri_solve_flops: int
+    points: list[LUFlopPoint]
+
+
+class LUResponse(BaseModel):
+    P: list[list[float]]
+    P_latex: str
+    L: list[list[float]]
+    L_latex: str
+    U: list[list[float]]
+    U_latex: str
+    PA_latex: str
+    LU_latex: str
+    row_swaps: int
+    is_singular: bool
+    pivoting: bool
+    flops: int
+    reconstruction_error: float
+    solve: LUSolveResponse | None
+    benchmark: LUFlopBenchmarkResponse
+
+
+class ElementaryDecomposeRequest(BaseModel):
+    """Decompose invertible A into elementary matrices E_i and inverses E_i^-1 (Sec 1.2, 2.2)."""
+
+    A: list[list[float]] = Field(..., min_length=2, max_length=8)
+
+
+class ElementaryFactorResponse(BaseModel):
+    index: int
+    operation_type: str
+    notation: str
+    geometric_label: str
+    E: list[list[float]]
+    E_inv: list[list[float]]
+    E_latex: str
+    E_inv_latex: str
+
+
+class ElementaryDecomposeResponse(BaseModel):
+    is_invertible: bool
+    dim: int
+    factors: list[ElementaryFactorResponse]
+    reconstructed: list[list[float]]
+    reconstruction_error: float | None
+    equation_latex: str
+    pipeline_steps: list[TransformSpec]
+
+
+class RectangularRequest(BaseModel):
+    """Cross-dimension rectangular map: 3x2 (R^2 -> R^3) or 2x3 (R^3 -> R^2)."""
+
+    A: list[list[float]]
+    shape_name: str | None = None
+    source_vertices: list[list[float]] | None = None
+    target_b: list[float] | None = None
+
+
+class RectangularResponse(BaseModel):
+    mode: Literal["3x2", "2x3"]
+    shape: tuple[int, int]
+    A: list[list[float]]
+    A_latex: str
+    rref: list[list[float]]
+    rref_latex: str
+    source_shape_name: str
+    edges: list[tuple[int, int]]
+    vertex_labels: list[str]
+    source_vertices: list[list[float]]
+    mapped_vertices: list[list[float]]
+    rank: int
+    nullity: int
+    is_one_to_one: bool
+    is_onto: bool
+    pivot_cols: list[int]
+    free_cols: list[int]
+    col_basis: list[list[float]]
+    col_basis_latex: str
+    nul_basis: list[list[float]]
+    nul_basis_latex: str
+    geometric_description: str
+    theorem_note: str
+    target_b: list[float] | None
+    target_in_col_space: bool | None
+    fiber_particular: list[float] | None
+    fiber_directions: list[list[float]]
+    target_parametric_latex: str | None
+
+
+class IterateRequest(BaseModel):
+    """Compute M^1, ..., M^k via repeated matrix multiplication (Sec 1.10 & 2.1)."""
+
+    dim: Literal[2, 3] = 2
+    shape_name: str | None = None
+    custom_shape: ShapePayload | None = None
+    steps: list[TransformSpec] = Field(default_factory=list, max_length=25)
+    matrix: list[list[float]] | None = None
+    k: int = Field(default=6, ge=1, le=20)
+    compute_equilibrium: bool = True
+
+
+class IterateFrameResponse(BaseModel):
+    power: int
+    vertices: list[list[float]]
+    matrix: list[list[float]]
+
+
+class EquilibriumResponse(BaseModel):
+    has_nontrivial_equilibrium: bool
+    matrix_minus_I_latex: str
+    nul_basis: list[list[float]]
+    nul_basis_latex: str
+    normalized_steady_state: list[float] | None
+    normalized_latex: str | None
+    explanation: str
+
+
+class IterateResponse(BaseModel):
+    k: int
+    M_k: list[list[float]]
+    M_k_latex: str
+    edges: list[tuple[int, int]]
+    vertex_labels: list[str]
+    frames: list[IterateFrameResponse]
+    orbits: list[list[list[float]]]
+    equilibrium: EquilibriumResponse | None
+    migration_preset: dict[str, Any]
+
+
+class NonlinearCompareRequest(BaseModel):
+    """Compare non-linear warps against Lay Sec 1.8 linearity axioms."""
+
+    map_type: Literal["quadratic_y", "abs_y", "raw_shift"] = "quadratic_y"
+    A: list[list[float]] | None = None
+    b: list[float] | None = None
+
+
+class NonlinearCompareResponse(BaseModel):
+    map_type: Literal["quadratic_y", "abs_y", "raw_shift"]
+    label: str
+    formula_latex: str
+    preserves_origin: bool
+    preserves_additivity: bool
+    preserves_scaling: bool
+    preserves_segments: bool
+    is_linear: bool
+    origin_image: list[float]
+    u: list[float]
+    v: list[float]
+    u_plus_v: list[float]
+    T_u: list[float]
+    T_v: list[float]
+    T_u_plus_v: list[float]
+    T_u_add_T_v: list[float]
+    scalar_c: float
+    T_cu: list[float]
+    c_T_u: list[float]
+    segment_original: list[list[float]]
+    segment_mapped: list[list[float]]
+    grid_lines: list[list[list[float]]]

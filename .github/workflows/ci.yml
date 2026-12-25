@@ -8,7 +8,7 @@ on:
 
 jobs:
   backend:
-    name: Backend (pytest + ruff)
+    name: Backend (ruff + pytest + Hypothesis + AST)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -24,25 +24,71 @@ jobs:
         run: pip install -r requirements.txt
       - name: Lint with ruff
         run: ruff check .
-      - name: Run unit & API integration tests
+      - name: Run AST compliance, unit, API, and Hypothesis property tests
         run: pytest -v
 
   frontend:
-    name: Frontend (tsc + vite build)
+    name: Frontend (tsc + vite build + Playwright E2E)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: frontend
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install dependencies
+      - name: Install backend dependencies for E2E
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
         run: npm ci
       - name: TypeScript type check
+        working-directory: frontend
         run: npx tsc --noEmit
       - name: Production build
+        working-directory: frontend
         run: npm run build
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E smoke tests against live local servers
+        run: |
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8000) &
+          BACKEND_PID=$!
+          (cd frontend && npm run dev -- --host 127.0.0.1 --port 5173) &
+          FRONTEND_PID=$!
+          trap "kill $BACKEND_PID $FRONTEND_PID || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/health > /dev/null && curl -sf http://127.0.0.1:5173 > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cd frontend && npx playwright test
+
+  docker-smoke:
+    name: Docker Compose Full-Stack Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and boot full-stack containers
+        run: docker compose up -d --build
+      - name: Verify backend /health and Nginx HTTP 200 + API proxy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/health > /dev/null && curl -sf http://127.0.0.1:8080/ > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/health
+          curl -sf http://127.0.0.1:8080/api/presets > /dev/null
+      - name: Tear down containers
+        if: always()
+        run: docker compose down -v

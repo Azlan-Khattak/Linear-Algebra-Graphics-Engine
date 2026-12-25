@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import time
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from .routes import router
@@ -16,7 +17,7 @@ app = FastAPI(
         "David C. Lay's *Linear Algebra and Its Applications (5th Ed.)* — zero "
         "numpy.linalg or scipy.linalg calls."
     ),
-    version="2.0.0",
+    version="2.1.0",
 )
 
 _raw_origins = os.getenv(
@@ -31,7 +32,19 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Process-Time-Ms"],
 )
+
+
+@app.middleware("http")
+async def add_process_time_header(request: Request, call_next):
+    """Attach X-Process-Time-Ms timing header to every API response."""
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
+    return response
+
 
 app.include_router(router)
 

@@ -25,8 +25,12 @@ from .la_core import (
     PivotingMode,
     analyze_matrix,
     clean_matrix,
+    format_matrix_latex,
+    format_vector_latex,
     matrix_inverse,
+    null_space_basis,
     partition_homogeneous_matrix,
+    solve_linear_system,
 )
 
 
@@ -898,4 +902,356 @@ def validate_challenge(
         "passed": passed,
         "feedback": feedback,
         "details": {"rank": diag.rank, "nullity": diag.nullity},
+    }
+
+
+# ===========================================================================
+# Sec 1.9, 2.8-2.9: Cross-Dimension Rectangular Maps (3x2 & 2x3)
+# ===========================================================================
+
+
+def evaluate_rectangular_map(
+    matrix: np.ndarray,
+    source_vertices: np.ndarray,
+    target_b: np.ndarray | list[float] | None = None,
+    tol: float = DEFAULT_TOL,
+) -> dict[str, Any]:
+    """Evaluate a 3x2 (R^2 -> R^3) or 2x3 (R^3 -> R^2) linear transformation T(x) = Ax."""
+    A = clean_matrix(np.asarray(matrix, dtype=np.float64), tol=tol)
+    if A.ndim != 2 or A.shape not in ((3, 2), (2, 3)):
+        raise ValueError(
+            f"Rectangular map matrix must be 3x2 (R²→R³) or 2x3 (R³→R²); got shape {A.shape}."
+        )
+    m, n = A.shape
+
+    src_arr = np.asarray(source_vertices, dtype=np.float64)
+    if src_arr.ndim != 2 or src_arr.shape[0] not in (n, n + 1):
+        raise ValueError(
+            f"Expected source_vertices with {n} (Cartesian) or {n + 1} (homogeneous) rows; "
+            f"got shape {src_arr.shape}."
+        )
+    X_src = clean_matrix(src_arr[:n, :], tol=tol)
+    Y_mapped = clean_matrix(A @ X_src, tol=tol)
+
+    diag = analyze_matrix(A, tol=tol, record_steps=False)
+
+    # Solve Ax = b for target_b (default to first mapped vertex for 2x3 fiber display)
+    b_vec: np.ndarray | None = None
+    if target_b is not None:
+        b_vec = np.asarray(target_b, dtype=np.float64).reshape(-1)
+        if b_vec.shape[0] != m:
+            raise ValueError(f"target_b must have length {m}, got {b_vec.shape[0]}.")
+    elif m == 2 and n == 3 and Y_mapped.shape[1] > 0:
+        b_vec = Y_mapped[:, 0].copy()
+    elif m == 3 and n == 2:
+        b_vec = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+
+    target_sol = solve_linear_system(A, b_vec, tol=tol, record_steps=False) if b_vec is not None else None
+
+    col_tex = (
+        r"\left\{ " + r",\; ".join(format_vector_latex(v) for v in diag.col_basis) + r" \right\}"
+        if diag.col_basis
+        else r"\{\mathbf{0}\}"
+    )
+    nul_tex = (
+        r"\left\{ " + r",\; ".join(format_vector_latex(v) for v in diag.nul_basis) + r" \right\}"
+        if diag.nul_basis
+        else r"\{\mathbf{0}\}"
+    )
+
+    mode = "3x2" if (m, n) == (3, 2) else "2x3"
+    if mode == "3x2":
+        theorem_note = (
+            "By Lay Sec 1.9 Thm 12: A 3×2 matrix has at most 2 pivots, so it can NEVER have a "
+            "pivot in all 3 rows (never onto ℝ³). It is one-to-one iff its 2 columns are linearly "
+            "independent (rank = 2), embedding ℝ² as a 2D plane through the origin in ℝ³."
+        )
+    else:
+        theorem_note = (
+            "By Lay Sec 1.9 Thm 12: A 2×3 matrix has at most 2 pivots across 3 columns, so it ALWAYS "
+            "has at least 1 free variable (never one-to-one). Every 2D point b ∈ Col(A) has an "
+            "entire fiber p + Nul(A) in ℝ³ collapsing onto it."
+        )
+
+    return {
+        "mode": mode,
+        "shape": (m, n),
+        "A": A,
+        "A_latex": format_matrix_latex(A),
+        "rref": diag.rref_result.rref,
+        "rref_latex": format_matrix_latex(diag.rref_result.rref),
+        "source_vertices": X_src,
+        "mapped_vertices": Y_mapped,
+        "rank": diag.rank,
+        "nullity": diag.nullity,
+        "is_one_to_one": diag.is_one_to_one,
+        "is_onto": diag.is_onto,
+        "pivot_cols": diag.rref_result.pivot_cols,
+        "free_cols": diag.rref_result.free_cols,
+        "col_basis": diag.col_basis,
+        "col_basis_latex": col_tex,
+        "nul_basis": diag.nul_basis,
+        "nul_basis_latex": nul_tex,
+        "geometric_description": diag.geometric_collapse_description,
+        "theorem_note": theorem_note,
+        "target_b": b_vec,
+        "target_in_col_space": target_sol.is_consistent if target_sol is not None else None,
+        "fiber_particular": target_sol.particular if target_sol is not None else None,
+        "fiber_directions": target_sol.homogeneous_basis if target_sol is not None else [],
+        "target_parametric_latex": target_sol.parametric_latex if target_sol is not None else None,
+    }
+
+
+# ===========================================================================
+# Sec 1.10 & 2.1: Matrix Powers M^k & Population Migration Equilibrium
+# ===========================================================================
+
+
+def iterate_matrix_powers(
+    M: np.ndarray,
+    initial_vertices: np.ndarray,
+    k: int,
+    compute_equilibrium: bool = False,
+    tol: float = DEFAULT_TOL,
+) -> dict[str, Any]:
+    """Compute M^1, M^2, ..., M^k strictly via repeated matrix multiplication (Sec 2.1).
+
+    When ``compute_equilibrium=True``, solves the homogeneous system ``(A - I)x = 0``
+    for ``Nul(A - I)`` using strictly Ch. 1.5 & 2.8 row reduction (zero Ch. 5 concepts).
+    """
+    if not (1 <= int(k) <= 20):
+        raise ValueError(f"Iteration count k must satisfy 1 <= k <= 20, got {k}.")
+
+    M_arr = clean_matrix(np.asarray(M, dtype=np.float64), tol=tol)
+    D0 = clean_matrix(np.asarray(initial_vertices, dtype=np.float64), tol=tol)
+    if M_arr.ndim != 2 or M_arr.shape[0] != M_arr.shape[1]:
+        raise ValueError(f"M must be square, got shape {M_arr.shape}.")
+    if D0.ndim != 2 or D0.shape[0] != M_arr.shape[1]:
+        raise ValueError(
+            f"Incompatible shapes: M is {M_arr.shape}, initial_vertices is {D0.shape}."
+        )
+
+    frames: list[dict[str, Any]] = [
+        {
+            "power": 0,
+            "vertices": D0.tolist(),
+            "matrix": np.eye(M_arr.shape[0], dtype=np.float64).tolist(),
+        }
+    ]
+
+    M_pow = np.eye(M_arr.shape[0], dtype=np.float64)
+    for step in range(1, int(k) + 1):
+        M_pow = clean_matrix(M_arr @ M_pow, tol=tol)
+        Dk = apply_transform(M_pow, D0)
+        frames.append(
+            {
+                "power": step,
+                "vertices": Dk.tolist(),
+                "matrix": M_pow.tolist(),
+            }
+        )
+
+    # Extract per-vertex trajectory orbits across powers 0..k
+    dim = M_arr.shape[0] - 1 if M_arr.shape[0] in (3, 4) else M_arr.shape[0]
+    n_verts = D0.shape[1]
+    orbits: list[list[list[float]]] = []
+    for j in range(n_verts):
+        path = [[float(f["vertices"][r][j]) for r in range(dim)] for f in frames]
+        orbits.append(path)
+
+    equilibrium: dict[str, Any] | None = None
+    if compute_equilibrium:
+        # Extract linear block A (nxn) if homogeneous (3x3 or 4x4), else M itself
+        if M_arr.shape[0] in (3, 4):
+            blocks = partition_homogeneous_matrix(M_arr, tol=tol)
+            A = blocks["A"] if blocks["is_affine"] else M_arr
+        else:
+            A = M_arr
+        n = A.shape[0]
+        A_minus_I = clean_matrix(A - np.eye(n, dtype=np.float64), tol=tol)
+        nul_basis = null_space_basis(A_minus_I, tol=1e-8)
+        eq_normalized: list[float] | None = None
+        if len(nul_basis) == 1:
+            v = nul_basis[0]
+            s = float(np.sum(v))
+            if abs(s) > 1e-8:
+                eq_normalized = clean_matrix(v / s, tol=tol).tolist()
+
+        nul_tex = (
+            r"\left\{ " + r",\; ".join(format_vector_latex(v, precision=4) for v in nul_basis) + r" \right\}"
+            if nul_basis
+            else r"\{\mathbf{0}\}"
+        )
+        equilibrium = {
+            "has_nontrivial_equilibrium": len(nul_basis) > 0,
+            "matrix_minus_I_latex": format_matrix_latex(A_minus_I, precision=4),
+            "nul_basis": [v.tolist() for v in nul_basis],
+            "nul_basis_latex": nul_tex,
+            "normalized_steady_state": eq_normalized,
+            "normalized_latex": (
+                format_vector_latex(np.asarray(eq_normalized), precision=4)
+                if eq_normalized is not None
+                else None
+            ),
+            "explanation": (
+                "Equilibrium satisfies Mx = x, rewritten strictly as the homogeneous system "
+                "(M − I)x = 0 (Lay Sec 1.5, 1.10 & 2.8) — found via Nul(M − I) with zero eigenvalues."
+            ),
+        }
+
+    return {
+        "k": int(k),
+        "M_k": M_pow.tolist(),
+        "M_k_latex": format_matrix_latex(M_pow, precision=4),
+        "frames": frames,
+        "orbits": orbits,
+        "equilibrium": equilibrium,
+    }
+
+
+def get_migration_preset() -> dict[str, Any]:
+    """Lay Sec 1.10 Example 1: City / Suburbs population migration matrix."""
+    return {
+        "title": "Sec 1.10 Population Migration (City ↔ Suburbs)",
+        "description": (
+            "Each year 5% of City moves to Suburbs (95% stays) and 3% of Suburbs moves to City "
+            "(97% stays). Steady-state equilibrium solves (M − I)x = 0 ⇒ x* = [0.375, 0.625]ᵀ."
+        ),
+        "matrix_2x2": [[0.95, 0.03], [0.05, 0.97]],
+        "step": {
+            "type": "custom",
+            "label": "Migration M [[0.95, 0.03], [0.05, 0.97]]",
+            "params": {"a11": 0.95, "a12": 0.03, "a21": 0.05, "a22": 0.97, "tx": 0.0, "ty": 0.0},
+        },
+        "recommended_k": 15,
+    }
+
+
+# ===========================================================================
+# Sec 1.8: Non-Linear Comparison Maps & Linearity Axiom Verdicts
+# ===========================================================================
+
+
+def evaluate_nonlinear_comparison(
+    map_type: str,
+    A_lin: np.ndarray | None = None,
+    b_shift: list[float] | None = None,
+    tol: float = 1e-8,
+) -> dict[str, Any]:
+    """Evaluate a 2D non-linear warp and test Lay Sec 1.8 linearity axioms."""
+    A = (
+        np.eye(2, dtype=np.float64)
+        if A_lin is None
+        else np.asarray(A_lin, dtype=np.float64).reshape(2, 2)
+    )
+    shift = (
+        np.array([1.2, 0.8], dtype=np.float64)
+        if b_shift is None
+        else np.asarray(b_shift, dtype=np.float64).reshape(2)
+    )
+    if map_type == "raw_shift" and float(np.max(np.abs(shift))) <= tol:
+        shift = np.array([1.2, 0.8], dtype=np.float64)
+
+    def apply_map(x1: float, x2: float) -> tuple[float, float]:
+        if map_type == "quadratic_y":
+            return (x1, x2 * x2)
+        if map_type == "abs_y":
+            return (x1, abs(x2))
+        if map_type == "raw_shift":
+            v = A @ np.array([x1, x2], dtype=np.float64) + shift
+            return (float(v[0]), float(v[1]))
+        raise ValueError(
+            f"Unknown non-linear map_type {map_type!r}; expected 'quadratic_y', 'abs_y', or 'raw_shift'."
+        )
+
+    formula_map = {
+        "quadratic_y": r"T(x_1, x_2) = (x_1,\; x_2^2)",
+        "abs_y": r"T(x_1, x_2) = (x_1,\; |x_2|)",
+        "raw_shift": rf"T(\mathbf{{x}}) = A\mathbf{{x}} + {format_vector_latex(shift)}",
+    }
+    label_map = {
+        "quadratic_y": "Quadratic Warp (x₁, x₂²)",
+        "abs_y": "Absolute Fold (x₁, |x₂|)",
+        "raw_shift": "Raw Affine Shift Ax + b (b ≠ 0)",
+    }
+
+    # Test vectors (Sec 1.8 axioms)
+    u = (1.0, 1.0)
+    v = (0.5, -1.5)
+    c = -2.0
+    u_plus_v = (u[0] + v[0], u[1] + v[1])
+    cu = (c * u[0], c * u[1])
+
+    T0 = apply_map(0.0, 0.0)
+    Tu = apply_map(*u)
+    Tv = apply_map(*v)
+    Tu_plus_v = apply_map(*u_plus_v)
+    Tu_add_Tv = (Tu[0] + Tv[0], Tu[1] + Tv[1])
+    Tcu = apply_map(*cu)
+    cTu = (c * Tu[0], c * Tu[1])
+
+    preserves_origin = max(abs(T0[0]), abs(T0[1])) <= tol
+    preserves_additivity = (
+        max(abs(Tu_plus_v[0] - Tu_add_Tv[0]), abs(Tu_plus_v[1] - Tu_add_Tv[1])) <= tol
+    )
+    preserves_scaling = max(abs(Tcu[0] - cTu[0]), abs(Tcu[1] - cTu[1])) <= tol
+
+    # Parametric line segment (1-t)p + tq (Lay Sec 1.8 Ex. 27)
+    seg_p = (-1.5, -1.2)
+    seg_q = (1.5, 1.2)
+    n_seg = 25
+    segment_original: list[list[float]] = []
+    segment_mapped: list[list[float]] = []
+    for i in range(n_seg):
+        t = i / (n_seg - 1)
+        px = (1.0 - t) * seg_p[0] + t * seg_q[0]
+        py = (1.0 - t) * seg_p[1] + t * seg_q[1]
+        segment_original.append([px, py])
+        mx, my = apply_map(px, py)
+        segment_mapped.append([mx, my])
+
+    # Check collinearity of mapped segment with its endpoints using parametric interpolation
+    p0 = segment_mapped[0]
+    p1 = segment_mapped[-1]
+    max_seg_dev = 0.0
+    for i in range(n_seg):
+        t = i / (n_seg - 1)
+        exp_x = (1.0 - t) * p0[0] + t * p1[0]
+        exp_y = (1.0 - t) * p0[1] + t * p1[1]
+        dev = max(abs(segment_mapped[i][0] - exp_x), abs(segment_mapped[i][1] - exp_y))
+        max_seg_dev = max(max_seg_dev, dev)
+    preserves_segments = max_seg_dev <= 1e-6
+
+    # Warped grid polylines on [-3, 3]^2
+    grid_lines: list[list[list[float]]] = []
+    samples = np.linspace(-3.0, 3.0, 25)
+    for c_val in range(-3, 4):
+        v_line = [list(apply_map(float(c_val), float(y))) for y in samples]
+        h_line = [list(apply_map(float(x), float(c_val))) for x in samples]
+        grid_lines.append(v_line)
+        grid_lines.append(h_line)
+
+    return {
+        "map_type": map_type,
+        "label": label_map[map_type],
+        "formula_latex": formula_map[map_type],
+        "preserves_origin": preserves_origin,
+        "preserves_additivity": preserves_additivity,
+        "preserves_scaling": preserves_scaling,
+        "preserves_segments": preserves_segments,
+        "is_linear": bool(preserves_origin and preserves_additivity and preserves_scaling),
+        "origin_image": list(T0),
+        "u": list(u),
+        "v": list(v),
+        "u_plus_v": list(u_plus_v),
+        "T_u": list(Tu),
+        "T_v": list(Tv),
+        "T_u_plus_v": list(Tu_plus_v),
+        "T_u_add_T_v": list(Tu_add_Tv),
+        "scalar_c": c,
+        "T_cu": list(Tcu),
+        "c_T_u": list(cTu),
+        "segment_original": segment_original,
+        "segment_mapped": segment_mapped,
+        "grid_lines": grid_lines,
     }

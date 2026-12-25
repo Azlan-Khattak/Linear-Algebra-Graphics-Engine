@@ -23,6 +23,7 @@ Constraint:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Literal
 
 import numpy as np
@@ -530,6 +531,44 @@ def compare_pivoting_precision(
     else:
         insight = "System is inconsistent under at least one pivoting mode."
 
+    exact_res = None
+    if A_arr.shape[0] <= 8 and A_arr.shape[1] <= 8:
+        try:
+            exact_sol = solve_linear_system_rational(A_arr, b_arr, max_dim=8)
+            if exact_sol["is_consistent"] and exact_sol["particular_float"] is not None:
+                ex_vec = np.asarray(exact_sol["particular_float"], dtype=np.float64)
+                naive_err = (
+                    float(np.max(np.abs(naive_sol.particular - ex_vec)))
+                    if naive_sol.particular is not None
+                    else None
+                )
+                partial_err = (
+                    float(np.max(np.abs(partial_sol.particular - ex_vec)))
+                    if partial_sol.particular is not None
+                    else None
+                )
+                exact_res = {
+                    "is_consistent": True,
+                    "solution_type": exact_sol["solution_type"],
+                    "solution_str": exact_sol["particular_str"],
+                    "solution_float": exact_sol["particular_float"],
+                    "solution_latex": exact_sol["parametric_latex"],
+                    "naive_error_vs_exact": naive_err,
+                    "partial_error_vs_exact": partial_err,
+                }
+            else:
+                exact_res = {
+                    "is_consistent": False,
+                    "solution_type": exact_sol["solution_type"],
+                    "solution_str": None,
+                    "solution_float": None,
+                    "solution_latex": exact_sol["parametric_latex"],
+                    "naive_error_vs_exact": None,
+                    "partial_error_vs_exact": None,
+                }
+        except ValueError:
+            exact_res = None
+
     return {
         "naive": {
             "is_consistent": naive_sol.is_consistent,
@@ -553,6 +592,7 @@ def compare_pivoting_precision(
             "parametric_latex": partial_sol.parametric_latex,
             "steps": partial_sol.rref_result.steps,
         },
+        "exact": exact_res,
         "insight": insight,
     }
 
@@ -934,3 +974,840 @@ def analyze_matrix(
         imt_checklist=imt_checklist,
         geometric_collapse_description=geom_desc,
     )
+
+
+# ---------------------------------------------------------------------------
+# Sec 2.5: LU Factorization with Partial Pivoting (PA = LU) & Triangular Solve
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class LUFactorizationResult:
+    """Result of PA = LU factorization from scratch (Lay Sec 2.5)."""
+
+    P: np.ndarray
+    L: np.ndarray
+    U: np.ndarray
+    row_swaps: int
+    is_singular: bool
+    flops: int
+    pivoting: bool
+    reconstruction_error: float
+
+
+@dataclass
+class TriangularSolveStep:
+    """Single substitution step in Ly = Pb or Ux = y (Lay Sec 2.5)."""
+
+    step_num: int
+    phase: str
+    variable: str
+    equation: str
+    value: float
+    flops: int
+
+
+@dataclass
+class LUSolveResult:
+    """Result of two-stage triangular solve Ly = Pb, Ux = y."""
+
+    is_singular: bool
+    Pb: np.ndarray
+    y: np.ndarray | None
+    x: np.ndarray | None
+    steps: list[TriangularSolveStep]
+    flops: int
+
+
+def lu_factorization(
+    matrix: np.ndarray,
+    pivoting: bool = True,
+    tol: float = DEFAULT_TOL,
+) -> LUFactorizationResult:
+    """Compute PA = LU with optional partial pivoting strictly from scratch (Sec 2.5).
+
+    Produces a permutation matrix P, unit lower-triangular L (ones on diagonal),
+    and upper-triangular U such that P @ A = L @ U.
+    """
+    A = clean_matrix(np.asarray(matrix, dtype=np.float64), tol=tol)
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
+        raise ValueError(f"LU factorization requires a square matrix, got shape {A.shape}.")
+
+    n = A.shape[0]
+    U = A.copy()
+    L = np.eye(n, dtype=np.float64)
+    P = np.eye(n, dtype=np.float64)
+    row_swaps = 0
+    is_singular = False
+    flops = 0
+
+    for k in range(n):
+        if pivoting:
+            pivot_offset = int(np.argmax(np.abs(U[k:, k])))
+            pivot_row = k + pivot_offset
+        else:
+            pivot_row = k
+
+        pivot_val = float(U[pivot_row, k])
+        if abs(pivot_val) <= tol:
+            is_singular = True
+            U[k:, k] = 0.0
+            continue
+
+        if pivot_row != k:
+            U[[k, pivot_row], :] = U[[pivot_row, k], :]
+            P[[k, pivot_row], :] = P[[pivot_row, k], :]
+            if k > 0:
+                L[[k, pivot_row], :k] = L[[pivot_row, k], :k]
+            row_swaps += 1
+
+        pivot_val = float(U[k, k])
+        active_cols = n - k - 1
+        for r in range(k + 1, n):
+            factor = float(U[r, k] / pivot_val)
+            L[r, k] = factor
+            if active_cols > 0:
+                U[r, k + 1 :] = U[r, k + 1 :] - factor * U[k, k + 1 :]
+            U[r, k] = 0.0
+            flops += 1 + 2 * active_cols
+
+    P_clean = clean_matrix(P, tol=tol)
+    L_clean = clean_matrix(L, tol=tol)
+    U_clean = clean_matrix(U, tol=tol)
+    recon_err = float(np.max(np.abs((P_clean @ A) - (L_clean @ U_clean)))) if n > 0 else 0.0
+
+    return LUFactorizationResult(
+        P=P_clean,
+        L=L_clean,
+        U=U_clean,
+        row_swaps=row_swaps,
+        is_singular=is_singular,
+        flops=flops,
+        pivoting=pivoting,
+        reconstruction_error=recon_err,
+    )
+
+
+def solve_via_lu(
+    P: np.ndarray,
+    L: np.ndarray,
+    U: np.ndarray,
+    b: np.ndarray,
+    tol: float = DEFAULT_TOL,
+) -> LUSolveResult:
+    """Solve Ax = b given PA = LU via explicit forward (Ly = Pb) & back (Ux = y) substitution."""
+    P_arr = np.asarray(P, dtype=np.float64)
+    L_arr = np.asarray(L, dtype=np.float64)
+    U_arr = np.asarray(U, dtype=np.float64)
+    b_arr = np.asarray(b, dtype=np.float64).reshape(-1)
+    n = P_arr.shape[0]
+    if L_arr.shape != (n, n) or U_arr.shape != (n, n) or b_arr.shape[0] != n:
+        raise ValueError(
+            f"Incompatible shapes for solve_via_lu: P={P_arr.shape}, L={L_arr.shape}, "
+            f"U={U_arr.shape}, b={b_arr.shape}."
+        )
+
+    Pb = clean_matrix(P_arr @ b_arr, tol=tol)
+    y = np.zeros(n, dtype=np.float64)
+    steps: list[TriangularSolveStep] = []
+    step_num = 0
+    total_flops = 0
+
+    # Stage 1: Forward substitution Ly = Pb (L has 1s on diagonal)
+    for i in range(n):
+        acc = float(Pb[i])
+        terms: list[str] = [_fmt_num(acc, precision=4, tol=tol)]
+        row_flops = 0
+        for j in range(i):
+            lij = float(L_arr[i, j])
+            acc -= lij * float(y[j])
+            row_flops += 2  # 1 multiply + 1 subtract
+            if abs(lij) > tol:
+                sign = "-" if lij >= 0 else "+"
+                terms.append(f"{sign} ({_fmt_num(abs(lij), precision=4, tol=tol)})*y{j + 1}")
+        y[i] = acc
+        total_flops += row_flops
+        step_num += 1
+        steps.append(
+            TriangularSolveStep(
+                step_num=step_num,
+                phase="Forward Substitution (Ly = Pb)",
+                variable=f"y{i + 1}",
+                equation=f"y{i + 1} = {' '.join(terms)} = {_fmt_num(float(y[i]), precision=4, tol=tol)}",
+                value=float(y[i]),
+                flops=row_flops,
+            )
+        )
+
+    y_clean = clean_matrix(y, tol=tol)
+
+    # Stage 2: Back substitution Ux = y
+    x = np.zeros(n, dtype=np.float64)
+    for i in range(n - 1, -1, -1):
+        diag = float(U_arr[i, i])
+        if abs(diag) <= tol:
+            return LUSolveResult(
+                is_singular=True,
+                Pb=Pb,
+                y=y_clean,
+                x=None,
+                steps=steps,
+                flops=total_flops,
+            )
+        acc = float(y_clean[i])
+        terms = [_fmt_num(acc, precision=4, tol=tol)]
+        row_flops = 0
+        for j in range(i + 1, n):
+            uij = float(U_arr[i, j])
+            acc -= uij * float(x[j])
+            row_flops += 2
+            if abs(uij) > tol:
+                sign = "-" if uij >= 0 else "+"
+                terms.append(f"{sign} ({_fmt_num(abs(uij), precision=4, tol=tol)})*x{j + 1}")
+        x[i] = acc / diag
+        row_flops += 1  # division by U[i, i]
+        total_flops += row_flops
+        step_num += 1
+        rhs_expr = " ".join(terms)
+        steps.append(
+            TriangularSolveStep(
+                step_num=step_num,
+                phase="Back Substitution (Ux = y)",
+                variable=f"x{i + 1}",
+                equation=(
+                    f"x{i + 1} = ({rhs_expr}) / {_fmt_num(diag, precision=4, tol=tol)} = "
+                    f"{_fmt_num(float(x[i]), precision=4, tol=tol)}"
+                ),
+                value=float(x[i]),
+                flops=row_flops,
+            )
+        )
+
+    return LUSolveResult(
+        is_singular=False,
+        Pb=Pb,
+        y=y_clean,
+        x=clean_matrix(x, tol=tol),
+        steps=steps,
+        flops=total_flops,
+    )
+
+
+def lu_flop_benchmark(
+    matrix: np.ndarray,
+    rhs_counts: list[int] | None = None,
+    pivoting: bool = True,
+    tol: float = DEFAULT_TOL,
+) -> dict[str, Any]:
+    """Benchmark cumulative flops: repeated Gauss-Jordan vs. one-time PA = LU + k triangular solves."""
+    counts = rhs_counts if rhs_counts is not None else [1, 10, 50, 100, 250, 500]
+    A = clean_matrix(np.asarray(matrix, dtype=np.float64), tol=tol)
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
+        raise ValueError(f"Expected a square matrix, got shape {A.shape}.")
+
+    n = A.shape[0]
+    lu_res = lu_factorization(A, pivoting=pivoting, tol=tol)
+    probe_b = np.arange(1, n + 1, dtype=np.float64)
+
+    # Measure one full Gauss-Jordan RREF solve on [A | b]
+    piv_mode: PivotingMode = "partial" if pivoting else "naive"
+    ge_sol = solve_linear_system(A, probe_b, tol=tol, pivoting=piv_mode, record_steps=False)
+    single_ge_flops = max(ge_sol.rref_result.total_flops, round((2 * n**3) / 3 + 2 * n**2))
+
+    # Measure one two-stage triangular solve (Ly = Pb, Ux = y)
+    if not lu_res.is_singular:
+        tri_sol = solve_via_lu(lu_res.P, lu_res.L, lu_res.U, probe_b, tol=tol)
+        single_tri_flops = tri_sol.flops
+    else:
+        single_tri_flops = max(1, 2 * n * n - n)
+
+    lu_factor_flops = lu_res.flops
+    points: list[dict[str, Any]] = []
+    for k in counts:
+        ge_cum = k * single_ge_flops
+        lu_cum = lu_factor_flops + k * single_tri_flops
+        speedup = float(ge_cum / lu_cum) if lu_cum > 0 else 1.0
+        points.append(
+            {
+                "rhs_count": int(k),
+                "repeated_ge_flops": int(ge_cum),
+                "lu_total_flops": int(lu_cum),
+                "speedup": round(speedup, 2),
+            }
+        )
+
+    return {
+        "n": n,
+        "lu_factor_flops": int(lu_factor_flops),
+        "single_ge_flops": int(single_ge_flops),
+        "single_tri_solve_flops": int(single_tri_flops),
+        "points": points,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sec 1.2 & 2.2: Elementary Matrix Decomposition (A = E_1^-1 E_2^-1 ... E_k^-1)
+# ---------------------------------------------------------------------------
+
+
+def decompose_to_elementary_matrices(
+    matrix: np.ndarray,
+    tol: float = DEFAULT_TOL,
+) -> dict[str, Any]:
+    """Decompose square matrix A into explicit elementary matrices E_i and inverses E_i^-1.
+
+    Every elementary row operation that reduces A -> RREF(A) corresponds to
+    left-multiplication by an elementary matrix E_i:
+        E_k ... E_2 E_1 A = RREF(A).
+    When A is invertible (RREF(A) = I_n), then:
+        A = E_1^-1 E_2^-1 ... E_k^-1.
+    """
+    A = clean_matrix(np.asarray(matrix, dtype=np.float64), tol=tol)
+    if A.ndim != 2 or A.shape[0] != A.shape[1]:
+        raise ValueError(f"Expected a square matrix, got shape {A.shape}.")
+
+    n = A.shape[0]
+    M = A.copy()
+    factors: list[dict[str, Any]] = []
+
+    def _record_interchange(r1: int, r2: int) -> None:
+        E = np.eye(n, dtype=np.float64)
+        E[[r1, r2], :] = E[[r2, r1], :]
+        E_inv = E.copy()  # Interchange is its own inverse
+        factors.append(
+            {
+                "index": len(factors) + 1,
+                "operation_type": "Interchange",
+                "notation": f"R{r1 + 1} <-> R{r2 + 1}",
+                "geometric_label": f"Swap axes {r1 + 1} ↔ {r2 + 1} (Reflection)",
+                "E": clean_matrix(E, tol),
+                "E_inv": clean_matrix(E_inv, tol),
+                "E_latex": format_matrix_latex(E, tol=tol),
+                "E_inv_latex": format_matrix_latex(E_inv, tol=tol),
+                "meta": {"r1": r1, "r2": r2},
+            }
+        )
+
+    def _record_scaling(r: int, scale_factor: float) -> None:
+        E = np.eye(n, dtype=np.float64)
+        E[r, r] = scale_factor
+        inv_s = 1.0 / scale_factor
+        E_inv = np.eye(n, dtype=np.float64)
+        E_inv[r, r] = inv_s
+        factors.append(
+            {
+                "index": len(factors) + 1,
+                "operation_type": "Scaling",
+                "notation": f"R{r + 1} <- ({_fmt_num(scale_factor, tol=tol)})*R{r + 1}",
+                "geometric_label": f"Scale axis {r + 1} by {_fmt_num(inv_s, tol=tol)}",
+                "E": clean_matrix(E, tol),
+                "E_inv": clean_matrix(E_inv, tol),
+                "E_latex": format_matrix_latex(E, tol=tol),
+                "E_inv_latex": format_matrix_latex(E_inv, tol=tol),
+                "meta": {"row": r, "inv_scale": inv_s},
+            }
+        )
+
+    def _record_replacement(target_r: int, source_r: int, mult: float) -> None:
+        # Row op: R_target <- R_target + mult * R_source
+        # Inverse: R_target <- R_target - mult * R_source
+        E = np.eye(n, dtype=np.float64)
+        E[target_r, source_r] = mult
+        E_inv = np.eye(n, dtype=np.float64)
+        E_inv[target_r, source_r] = -mult
+        sign_op = "+" if mult >= 0 else "-"
+        factors.append(
+            {
+                "index": len(factors) + 1,
+                "operation_type": "Replacement",
+                "notation": f"R{target_r + 1} <- R{target_r + 1} {sign_op} ({_fmt_num(abs(mult), tol=tol)})*R{source_r + 1}",
+                "geometric_label": f"Shear axis {target_r + 1} by {_fmt_num(-mult, tol=tol)}·x{source_r + 1}",
+                "E": clean_matrix(E, tol),
+                "E_inv": clean_matrix(E_inv, tol),
+                "E_latex": format_matrix_latex(E, tol=tol),
+                "E_inv_latex": format_matrix_latex(E_inv, tol=tol),
+                "meta": {"target_r": target_r, "source_r": source_r, "inv_shear": -mult},
+            }
+        )
+
+    # Forward phase with partial pivoting
+    pivot_positions: list[tuple[int, int]] = []
+    row = 0
+    for col in range(n):
+        if row >= n:
+            break
+        col_slice = np.abs(M[row:, col])
+        best_offset = int(np.argmax(col_slice))
+        pivot_row = row + best_offset
+        if float(col_slice[best_offset]) <= tol:
+            M[row:, col] = 0.0
+            continue
+        if pivot_row != row:
+            M[[row, pivot_row], :] = M[[pivot_row, row], :]
+            _record_interchange(row, pivot_row)
+        pivot_val = float(M[row, col])
+        pivot_positions.append((row, col))
+        for r in range(row + 1, n):
+            if abs(M[r, col]) > tol:
+                factor = float(M[r, col] / pivot_val)
+                M[r, col:] = M[r, col:] - factor * M[row, col:]
+                M[r, col] = 0.0
+                _record_replacement(r, row, -factor)
+        row += 1
+
+    # Backward phase
+    for p_row, p_col in reversed(pivot_positions):
+        pivot_val = float(M[p_row, p_col])
+        if abs(pivot_val - 1.0) > tol:
+            s = 1.0 / pivot_val
+            M[p_row, p_col:] = M[p_row, p_col:] * s
+            M[p_row, p_col] = 1.0
+            _record_scaling(p_row, s)
+        else:
+            M[p_row, p_col] = 1.0
+        for r in range(p_row - 1, -1, -1):
+            if abs(M[r, p_col]) > tol:
+                factor = float(M[r, p_col])
+                M[r, p_col:] = M[r, p_col:] - factor * M[p_row, p_col:]
+                M[r, p_col] = 0.0
+                _record_replacement(r, p_row, -factor)
+
+    is_invertible = len(pivot_positions) == n and bool(
+        np.allclose(clean_matrix(M, tol), np.eye(n, dtype=np.float64), atol=1e-7)
+    )
+
+    reconstructed = np.eye(n, dtype=np.float64)
+    if is_invertible:
+        for fac in factors:
+            reconstructed = reconstructed @ fac["E_inv"]
+        reconstructed = clean_matrix(reconstructed, tol)
+        recon_error = float(np.max(np.abs(A - reconstructed)))
+    else:
+        reconstructed = clean_matrix(M, tol)
+        recon_error = None
+
+    # Build ready-to-load homogeneous pipeline steps in right-to-left order:
+    # pipeline [T_1, ..., T_k] composes to T_k ... T_1 = E_1^-1 E_2^-1 ... E_k^-1 = A.
+    pipeline_steps: list[dict[str, Any]] = []
+    if is_invertible and n in (2, 3):
+        for fac in reversed(factors):
+            E_inv = fac["E_inv"]
+            op_type = fac["operation_type"]
+            meta = fac["meta"]
+            lbl = f"E{fac['index']}⁻¹: {fac['geometric_label']}"
+            if n == 2:
+                if op_type == "Interchange":
+                    pipeline_steps.append(
+                        {"type": "reflect", "label": lbl, "params": {"mode": "y_eq_x"}}
+                    )
+                elif op_type == "Scaling":
+                    sx = float(E_inv[0, 0])
+                    sy = float(E_inv[1, 1])
+                    pipeline_steps.append(
+                        {"type": "scale", "label": lbl, "params": {"sx": sx, "sy": sy}}
+                    )
+                else:
+                    kx = float(E_inv[0, 1])
+                    ky = float(E_inv[1, 0])
+                    pipeline_steps.append(
+                        {"type": "shear", "label": lbl, "params": {"kx": kx, "ky": ky}}
+                    )
+            else:
+                if op_type == "Scaling":
+                    pipeline_steps.append(
+                        {
+                            "type": "scale",
+                            "label": lbl,
+                            "params": {
+                                "sx": float(E_inv[0, 0]),
+                                "sy": float(E_inv[1, 1]),
+                                "sz": float(E_inv[2, 2]),
+                            },
+                        }
+                    )
+                elif op_type == "Replacement":
+                    tr, sr = meta["target_r"], meta["source_r"]
+                    shear_keys = {
+                        (0, 1): "xy",
+                        (0, 2): "xz",
+                        (1, 0): "yx",
+                        (1, 2): "yz",
+                        (2, 0): "zx",
+                        (2, 1): "zy",
+                    }
+                    params = {"xy": 0.0, "xz": 0.0, "yx": 0.0, "yz": 0.0, "zx": 0.0, "zy": 0.0}
+                    params[shear_keys[(tr, sr)]] = float(E_inv[tr, sr])
+                    pipeline_steps.append({"type": "shear", "label": lbl, "params": params})
+                else:
+                    pipeline_steps.append(
+                        {
+                            "type": "custom",
+                            "label": lbl,
+                            "params": {"A": E_inv.tolist(), "b": [0.0, 0.0, 0.0]},
+                        }
+                    )
+
+    eq_parts = " ".join(f"E_{{{f['index']}}}^{{-1}}" for f in factors) if factors else f"I_{{{n}}}"
+    equation_latex = rf"A = {eq_parts}" if is_invertible else rf"\text{{Singular: }} RREF(A) \neq I_{{{n}}}"
+
+    return {
+        "is_invertible": is_invertible,
+        "dim": n,
+        "factors": factors,
+        "reconstructed": reconstructed,
+        "reconstruction_error": recon_error,
+        "equation_latex": equation_latex,
+        "pipeline_steps": pipeline_steps,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Sec 1.2 & 2.2: Exact Rational Arithmetic Mode (fractions.Fraction)
+# ---------------------------------------------------------------------------
+
+
+def _to_fraction(val: Any) -> Fraction:
+    """Convert numeric or string input to an exact Fraction without float drift."""
+    if isinstance(val, Fraction):
+        return val
+    if isinstance(val, (int, np.integer)):
+        return Fraction(int(val), 1)
+    if isinstance(val, str):
+        return Fraction(val.strip())
+    fval = float(val)
+    if fval == 0.0:
+        return Fraction(0, 1)
+    # Using str(fval) preserves clean decimal literals such as 0.35 -> 7/20 and 1e-14 -> 1/10^14
+    return Fraction(str(fval))
+
+
+def format_fraction_str(f: Fraction) -> str:
+    """Format a Fraction cleanly as 'a/b' or integer string."""
+    if f.denominator == 1:
+        return str(f.numerator)
+    return f"{f.numerator}/{f.denominator}"
+
+
+def format_fraction_latex(f: Fraction) -> str:
+    """Format a Fraction cleanly for KaTeX/LaTeX display."""
+    if f.denominator == 1:
+        return str(f.numerator)
+    if f.numerator < 0:
+        return rf"-\frac{{{-f.numerator}}}{{{f.denominator}}}"
+    return rf"\frac{{{f.numerator}}}{{{f.denominator}}}"
+
+
+def format_rational_matrix_latex(
+    mat: list[list[Fraction]],
+    aug_col: int | None = None,
+) -> str:
+    """Format a 2D list of Fractions as a LaTeX bmatrix or augmented array."""
+    rows = len(mat)
+    cols = len(mat[0]) if rows > 0 else 0
+    body_rows = [
+        " & ".join(format_fraction_latex(mat[r][c]) for c in range(cols))
+        for r in range(rows)
+    ]
+    body = r" \\ ".join(body_rows)
+    if aug_col is not None and 0 < aug_col < cols:
+        col_spec = "r" * aug_col + "|" + "r" * (cols - aug_col)
+        return rf"\left[\begin{{array}}{{{col_spec}}} {body} \end{{array}}\right]"
+    return rf"\begin{{bmatrix}} {body} \end{{bmatrix}}"
+
+
+def _copy_frac_mat(mat: list[list[Fraction]]) -> list[list[Fraction]]:
+    return [row[:] for row in mat]
+
+
+def _frac_mat_to_float(mat: list[list[Fraction]]) -> list[list[float]]:
+    return [[float(x) for x in row] for row in mat]
+
+
+def _frac_mat_to_str(mat: list[list[Fraction]]) -> list[list[str]]:
+    return [[format_fraction_str(x) for x in row] for row in mat]
+
+
+def rref_rational_with_trace(
+    matrix: np.ndarray | list[list[Any]],
+    max_dim: int = 8,
+    max_pivot_col: int | None = None,
+    pivoting: PivotingMode = "partial",
+    aug_col: int | None = None,
+) -> dict[str, Any]:
+    """Exact RREF using Python's fractions.Fraction (zero floating-point roundoff)."""
+    rows_raw = matrix.tolist() if isinstance(matrix, np.ndarray) else list(matrix)
+    m = len(rows_raw)
+    if m == 0 or not isinstance(rows_raw[0], (list, tuple)):
+        raise ValueError("Expected a non-empty 2D matrix.")
+    n = len(rows_raw[0])
+    if any(len(r) != n for r in rows_raw):
+        raise ValueError("Matrix rows must all have the same length.")
+
+    effective_col_limit = max_dim * 2 if aug_col is not None else max_dim
+    if m > max_dim or n > effective_col_limit:
+        raise ValueError(
+            f"Exact rational mode is capped at {max_dim}×{max_dim} matrices to prevent "
+            f"integer blowup; received {m}×{n}."
+        )
+
+    M: list[list[Fraction]] = [[_to_fraction(v) for v in row] for row in rows_raw]
+    pivot_col_limit = n if max_pivot_col is None else min(max_pivot_col, n)
+    steps: list[dict[str, Any]] = [
+        {
+            "step_num": 0,
+            "phase": "Initial",
+            "operation_type": "Initial",
+            "notation": "Initial Matrix (Exact ℚ)",
+            "description": "Exact rational representation using fractions.Fraction.",
+            "matrix": _frac_mat_to_float(M),
+            "matrix_str": _frac_mat_to_str(M),
+            "latex": format_rational_matrix_latex(M, aug_col=aug_col),
+            "flops": 0,
+        }
+    ]
+
+    pivot_positions: list[tuple[int, int]] = []
+    step_counter = 0
+    total_flops = 0
+    row = 0
+
+    # Forward phase
+    for col in range(pivot_col_limit):
+        if row >= m:
+            break
+        if pivoting == "partial":
+            pivot_row = max(range(row, m), key=lambda r: abs(M[r][col]))
+        else:
+            pivot_row = next((r for r in range(row, m) if M[r][col] != 0), -1)
+
+        if pivot_row < 0 or M[pivot_row][col] == 0:
+            continue
+
+        if pivot_row != row:
+            M[row], M[pivot_row] = M[pivot_row], M[row]
+            step_counter += 1
+            steps.append(
+                {
+                    "step_num": step_counter,
+                    "phase": "Forward Phase (REF)",
+                    "operation_type": "Interchange",
+                    "notation": f"R{row + 1} <-> R{pivot_row + 1}",
+                    "description": f"Exact interchange of Row {row + 1} and Row {pivot_row + 1}.",
+                    "matrix": _frac_mat_to_float(M),
+                    "matrix_str": _frac_mat_to_str(M),
+                    "latex": format_rational_matrix_latex(M, aug_col=aug_col),
+                    "flops": 0,
+                }
+            )
+
+        pivot_val = M[row][col]
+        pivot_positions.append((row, col))
+        active_width = n - col
+        for r in range(row + 1, m):
+            if M[r][col] != 0:
+                factor = M[r][col] / pivot_val
+                for c in range(col, n):
+                    M[r][c] = M[r][c] - factor * M[row][c]
+                M[r][col] = Fraction(0, 1)
+                op_flops = 1 + 2 * (active_width - 1)
+                total_flops += op_flops
+                step_counter += 1
+                sign_op = "-" if factor >= 0 else "+"
+                steps.append(
+                    {
+                        "step_num": step_counter,
+                        "phase": "Forward Phase (REF)",
+                        "operation_type": "Replacement",
+                        "notation": f"R{r + 1} <- R{r + 1} {sign_op} ({format_fraction_str(abs(factor))})*R{row + 1}",
+                        "description": f"Exact elimination below pivot ({row + 1}, {col + 1}) in Row {r + 1}.",
+                        "matrix": _frac_mat_to_float(M),
+                        "matrix_str": _frac_mat_to_str(M),
+                        "latex": format_rational_matrix_latex(M, aug_col=aug_col),
+                        "flops": op_flops,
+                    }
+                )
+        row += 1
+
+    # Backward phase
+    for p_row, p_col in reversed(pivot_positions):
+        pivot_val = M[p_row][p_col]
+        active_width = n - p_col
+        if pivot_val != 1:
+            for c in range(p_col, n):
+                M[p_row][c] = M[p_row][c] / pivot_val
+            M[p_row][p_col] = Fraction(1, 1)
+            op_flops = 1 + (active_width - 1)
+            total_flops += op_flops
+            step_counter += 1
+            steps.append(
+                {
+                    "step_num": step_counter,
+                    "phase": "Backward Phase (RREF)",
+                    "operation_type": "Scaling",
+                    "notation": f"R{p_row + 1} <- ({format_fraction_str(Fraction(1, 1) / pivot_val)})*R{p_row + 1}",
+                    "description": f"Exact scaling of Row {p_row + 1} to turn pivot ({p_row + 1}, {p_col + 1}) into 1.",
+                    "matrix": _frac_mat_to_float(M),
+                    "matrix_str": _frac_mat_to_str(M),
+                    "latex": format_rational_matrix_latex(M, aug_col=aug_col),
+                    "flops": op_flops,
+                }
+            )
+        for r in range(p_row - 1, -1, -1):
+            if M[r][p_col] != 0:
+                factor = M[r][p_col]
+                for c in range(p_col, n):
+                    M[r][c] = M[r][c] - factor * M[p_row][c]
+                M[r][p_col] = Fraction(0, 1)
+                op_flops = 2 * (active_width - 1)
+                total_flops += op_flops
+                step_counter += 1
+                sign_op = "-" if factor >= 0 else "+"
+                steps.append(
+                    {
+                        "step_num": step_counter,
+                        "phase": "Backward Phase (RREF)",
+                        "operation_type": "Replacement",
+                        "notation": f"R{r + 1} <- R{r + 1} {sign_op} ({format_fraction_str(abs(factor))})*R{p_row + 1}",
+                        "description": f"Exact elimination above leading 1 at ({p_row + 1}, {p_col + 1}) in Row {r + 1}.",
+                        "matrix": _frac_mat_to_float(M),
+                        "matrix_str": _frac_mat_to_str(M),
+                        "latex": format_rational_matrix_latex(M, aug_col=aug_col),
+                        "flops": op_flops,
+                    }
+                )
+
+    pivot_cols = [c for _, c in pivot_positions]
+    pivot_set = set(pivot_cols)
+    free_cols = [c for c in range(pivot_col_limit) if c not in pivot_set]
+
+    return {
+        "rref": _copy_frac_mat(M),
+        "rref_str": _frac_mat_to_str(M),
+        "rref_float": _frac_mat_to_float(M),
+        "rref_latex": format_rational_matrix_latex(M, aug_col=aug_col),
+        "pivot_positions": pivot_positions,
+        "pivot_cols": pivot_cols,
+        "free_cols": free_cols,
+        "steps": steps,
+        "total_flops": total_flops,
+    }
+
+
+def inverse_rational(
+    matrix: np.ndarray | list[list[Any]],
+    max_dim: int = 8,
+    pivoting: PivotingMode = "partial",
+) -> dict[str, Any]:
+    """Compute exact A^-1 in Q using fractions.Fraction via [A | I] ~ [I | A^-1]."""
+    rows_raw = matrix.tolist() if isinstance(matrix, np.ndarray) else list(matrix)
+    n = len(rows_raw)
+    if n == 0 or any(len(r) != n for r in rows_raw):
+        raise ValueError("Only square matrices can be inverted.")
+    if n > max_dim:
+        raise ValueError(
+            f"Exact rational inversion is capped at {max_dim}×{max_dim}; received {n}×{n}."
+        )
+
+    aug: list[list[Fraction]] = []
+    for r in range(n):
+        left = [_to_fraction(v) for v in rows_raw[r]]
+        right = [Fraction(1, 1) if c == r else Fraction(0, 1) for c in range(n)]
+        aug.append(left + right)
+
+    res = rref_rational_with_trace(
+        aug, max_dim=max_dim, max_pivot_col=n, pivoting=pivoting, aug_col=n
+    )
+    rref_mat: list[list[Fraction]] = res["rref"]
+    is_inv = len(res["pivot_cols"]) == n and all(
+        rref_mat[r][c] == (Fraction(1, 1) if r == c else Fraction(0, 1))
+        for r in range(n)
+        for c in range(n)
+    )
+
+    if is_inv:
+        inv_frac = [rref_mat[r][n:] for r in range(n)]
+        return {
+            "is_invertible": True,
+            "inverse": inv_frac,
+            "inverse_str": _frac_mat_to_str(inv_frac),
+            "inverse_float": _frac_mat_to_float(inv_frac),
+            "inverse_latex": format_rational_matrix_latex(inv_frac),
+            "steps": res["steps"],
+            "total_flops": res["total_flops"],
+            "reason": (
+                f"Exact rational reduction found {n} pivots (full rank {n}), so [M | I] ~ [I | M⁻¹] "
+                "with zero roundoff error."
+            ),
+        }
+
+    return {
+        "is_invertible": False,
+        "inverse": None,
+        "inverse_str": None,
+        "inverse_float": None,
+        "inverse_latex": None,
+        "steps": res["steps"],
+        "total_flops": res["total_flops"],
+        "reason": (
+            f"Exact rational reduction found only {len(res['pivot_cols'])} pivot(s) out of {n}; "
+            "matrix is singular."
+        ),
+    }
+
+
+def solve_linear_system_rational(
+    A: np.ndarray | list[list[Any]],
+    b: np.ndarray | list[Any],
+    max_dim: int = 8,
+) -> dict[str, Any]:
+    """Solve Ax = b exactly in Q using fractions.Fraction (zero roundoff)."""
+    rows_raw = A.tolist() if isinstance(A, np.ndarray) else list(A)
+    b_raw = b.tolist() if isinstance(b, np.ndarray) else list(b)
+    m = len(rows_raw)
+    if m == 0:
+        raise ValueError("Matrix A must be non-empty.")
+    n = len(rows_raw[0])
+    if len(b_raw) != m:
+        raise ValueError(f"Dimension mismatch: A has {m} rows, b has {len(b_raw)}.")
+    if m > max_dim or n > max_dim:
+        raise ValueError(f"Exact rational solve capped at {max_dim}×{max_dim}; received {m}×{n}.")
+
+    aug = [
+        [_to_fraction(v) for v in rows_raw[r]] + [_to_fraction(b_raw[r])]
+        for r in range(m)
+    ]
+    res = rref_rational_with_trace(aug, max_dim=max_dim, max_pivot_col=n, aug_col=n)
+    rref_mat: list[list[Fraction]] = res["rref"]
+    rank = len(res["pivot_positions"])
+    inconsistent = any(rref_mat[r][n] != 0 for r in range(rank, m))
+
+    if inconsistent:
+        return {
+            "is_consistent": False,
+            "solution_type": "inconsistent",
+            "particular": None,
+            "particular_str": None,
+            "particular_float": None,
+            "parametric_latex": r"\text{No exact solution in } \mathbb{Q}^n",
+            "steps": res["steps"],
+            "total_flops": res["total_flops"],
+        }
+
+    particular = [Fraction(0, 1) for _ in range(n)]
+    for p_row, p_col in res["pivot_positions"]:
+        particular[p_col] = rref_mat[p_row][n]
+
+    sol_type = "unique" if len(res["free_cols"]) == 0 else "infinite"
+    vec_body = r" \\ ".join(format_fraction_latex(v) for v in particular)
+    latex = rf"\mathbf{{x}}_{{\mathbb{{Q}}}} = \begin{{bmatrix}} {vec_body} \end{{bmatrix}}"
+
+    return {
+        "is_consistent": True,
+        "solution_type": sol_type,
+        "particular": particular,
+        "particular_str": [format_fraction_str(v) for v in particular],
+        "particular_float": [float(v) for v in particular],
+        "parametric_latex": latex,
+        "steps": res["steps"],
+        "total_flops": res["total_flops"],
+    }
