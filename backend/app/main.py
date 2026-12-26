@@ -20,11 +20,16 @@ app = FastAPI(
     version="2.1.0",
 )
 
-_raw_origins = os.getenv(
-    "CORS_ORIGINS",
-    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173,http://localhost:3000",
+_DEFAULT_CORS_ORIGINS = (
+    "https://la-graphics-engine.vercel.app,"
+    "http://localhost:5173,"
+    "http://127.0.0.1:5173,"
+    "http://localhost:4173,"
+    "http://127.0.0.1:4173,"
+    "http://localhost:3000"
 )
-_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+_raw_origins = os.getenv("CORS_ORIGINS") or _DEFAULT_CORS_ORIGINS
+_origins = [o.strip().rstrip("/") for o in _raw_origins.split(",") if o.strip().rstrip("/")]
 
 app.add_middleware(
     CORSMiddleware,
