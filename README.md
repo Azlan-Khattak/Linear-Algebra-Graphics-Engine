@@ -7,11 +7,7 @@
 ![Three.js](https://img.shields.io/badge/Three.js-R3F-000000?logo=three.js&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-> **Live Demo:** `[Add your deployed Vercel / Render URL here]`
-
-<!-- Hero Demo GIF Placeholder -->
-> **Hero Demo GIF:** `[docs/hero-demo.gif]`  
-> _Tip: Record a 60fps demo directly inside the app via **Top Bar → Export → Record Animated WebM**, then convert with `ffmpeg -i la-engine-2d-animation.webm docs/hero-demo.gif`._
+> **Live Demo:** `[[Add your deployed Vercel / Render URL here]](https://la-graphics-engine.vercel.app/)`
 
 A portfolio-grade, full-stack **2D & 3D linear algebra graphics studio** built with **FastAPI (Python)** and **React + TypeScript + Vite + Tailwind CSS + HTML5 Canvas + Three.js (React Three Fiber)**, strictly grounded in **Chapters 1 and 2** of:
 
