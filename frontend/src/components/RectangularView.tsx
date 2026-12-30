@@ -93,6 +93,7 @@ function RectCanvas2D({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    if (vertices.length < 2) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const width = 400;
@@ -172,8 +173,22 @@ function RectWireframe3D({
 }) {
   const geo = useMemo(() => {
     const pos: number[] = [];
-    for (const [u, v] of edges) {
-      pos.push(D[0][u], D[1][u], D[2][u], D[0][v], D[1][v], D[2][v]);
+    if (D.length >= 3) {
+      for (const [u, v] of edges) {
+        const x1 = D[0]?.[u];
+        const y1 = D[1]?.[u];
+        const z1 = D[2]?.[u];
+        const x2 = D[0]?.[v];
+        const y2 = D[1]?.[v];
+        const z2 = D[2]?.[v];
+        if (
+          x1 === undefined || y1 === undefined || z1 === undefined ||
+          x2 === undefined || y2 === undefined || z2 === undefined
+        ) {
+          continue;
+        }
+        pos.push(x1, y1, z1, x2, y2, z2);
+      }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -228,6 +243,8 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
   const [data, setData] = useState<RectangularResponse | null>(null);
 
   const switchMode = (next: RectMode) => {
+    if (next === mode) return;
+    setData(null);
     setMode(next);
     setMatrix(RECT_PRESETS[next][0].A);
     setTargetB(RECT_PRESETS[next][0].targetB);
@@ -249,10 +266,13 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
     return () => controller.abort();
   }, [matrix, targetB, onError]);
 
-  const fiberP = data?.fiber_particular;
-  const fiberV = data?.fiber_directions[0];
+  // Only render data matching the active mode to prevent 2D/3D shape mismatch during network latency
+  const activeData = data && data.mode === mode ? data : null;
+
+  const fiberP = activeData?.fiber_particular;
+  const fiberV = activeData?.fiber_directions[0];
   const fiberPoint3D: [number, number, number] | null =
-    mode === '2x3' && fiberP && fiberV
+    mode === '2x3' && fiberP && fiberV && fiberP.length >= 3 && fiberV.length >= 3
       ? [fiberP[0] + fiberT * fiberV[0], fiberP[1] + fiberT * fiberV[1], fiberP[2] + fiberT * fiberV[2]]
       : null;
 
@@ -369,32 +389,32 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                 </button>
               ))}
             </div>
-            {data && (
+            {activeData && (
               <div className="flex flex-wrap gap-2 pt-1">
                 <span
                   data-testid="rect-one-to-one-badge"
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                    data.is_one_to_one
+                    activeData.is_one_to_one
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
                       : 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
                   }`}
                 >
-                  {data.is_one_to_one ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                  One-to-One: {data.is_one_to_one ? 'Yes' : 'No'}
+                  {activeData.is_one_to_one ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                  One-to-One: {activeData.is_one_to_one ? 'Yes' : 'No'}
                 </span>
                 <span
                   data-testid="rect-onto-badge"
                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                    data.is_onto
+                    activeData.is_onto
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
                       : 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
                   }`}
                 >
-                  {data.is_onto ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                  Onto: {data.is_onto ? 'Yes' : 'No'}
+                  {activeData.is_onto ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                  Onto: {activeData.is_onto ? 'Yes' : 'No'}
                 </span>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300">
-                  Rank {data.rank} · Nullity {data.nullity}
+                  Rank {activeData.rank} · Nullity {activeData.nullity}
                 </span>
               </div>
             )}
@@ -402,16 +422,23 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
         </div>
       </div>
 
+      {/* Loading placeholder while switching between 3x2 and 2x3 */}
+      {!activeData && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+          Evaluating {mode} rectangular transformation…
+        </div>
+      )}
+
       {/* Split-Screen Visual Stage */}
-      {data && (
+      {activeData && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {mode === '3x2' ? (
             <>
               <RectCanvas2D
-                vertices={data.source_vertices}
-                edges={data.edges}
-                highlightPt={data.target_in_col_space ? data.fiber_particular : null}
-                title={`Domain ℝ² · Source: ${data.source_shape_name}`}
+                vertices={activeData.source_vertices}
+                edges={activeData.edges}
+                highlightPt={activeData.target_in_col_space ? activeData.fiber_particular : null}
+                title={`Domain ℝ² · Source: ${activeData.source_shape_name}`}
                 color="#0072B2"
                 darkMode={darkMode}
               />
@@ -422,10 +449,10 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                   </span>
                   <span
                     className={`font-semibold ${
-                      data.target_in_col_space ? 'text-emerald-600' : 'text-rose-600'
+                      activeData.target_in_col_space ? 'text-emerald-600' : 'text-rose-600'
                     }`}
                   >
-                    {data.target_in_col_space ? 'b ∈ Col(A)' : 'b ∉ Col(A)'}
+                    {activeData.target_in_col_space ? 'b ∈ Col(A)' : 'b ∉ Col(A)'}
                   </span>
                 </div>
                 <div className="h-[320px] rounded overflow-hidden border border-slate-200 dark:border-slate-800">
@@ -435,15 +462,15 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                     <OrbitControls makeDefault />
                     <Grid args={[10, 10]} position={[0, -2, 0]} />
                     <axesHelper args={[3]} />
-                    <RectWireframe3D D={data.mapped_vertices} edges={data.edges} color="#0072B2" />
-                    {data.col_basis.length >= 2 && (
-                      <ColPlane3D v1={data.col_basis[0]} v2={data.col_basis[1]} />
+                    <RectWireframe3D D={activeData.mapped_vertices} edges={activeData.edges} color="#0072B2" />
+                    {activeData.col_basis.length >= 2 && (
+                      <ColPlane3D v1={activeData.col_basis[0]} v2={activeData.col_basis[1]} />
                     )}
-                    {data.target_b && (
-                      <mesh position={[data.target_b[0], data.target_b[1], data.target_b[2]]}>
+                    {activeData.target_b && activeData.target_b.length >= 3 && (
+                      <mesh position={[activeData.target_b[0], activeData.target_b[1], activeData.target_b[2]]}>
                         <sphereGeometry args={[0.16, 16, 16]} />
                         <meshStandardMaterial
-                          color={data.target_in_col_space ? '#009E73' : '#DC2626'}
+                          color={activeData.target_in_col_space ? '#009E73' : '#DC2626'}
                         />
                       </mesh>
                     )}
@@ -480,12 +507,12 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                     <OrbitControls makeDefault />
                     <Grid args={[10, 10]} position={[0, -2, 0]} />
                     <axesHelper args={[3]} />
-                    <RectWireframe3D D={data.source_vertices} edges={data.edges} color="#0072B2" />
-                    {data.nul_basis[0] && (
+                    <RectWireframe3D D={activeData.source_vertices} edges={activeData.edges} color="#0072B2" />
+                    {activeData.nul_basis[0] && activeData.nul_basis[0].length >= 3 && (
                       <Line
                         points={[
-                          [-data.nul_basis[0][0] * 3, -data.nul_basis[0][1] * 3, -data.nul_basis[0][2] * 3],
-                          [data.nul_basis[0][0] * 3, data.nul_basis[0][1] * 3, data.nul_basis[0][2] * 3],
+                          [-activeData.nul_basis[0][0] * 3, -activeData.nul_basis[0][1] * 3, -activeData.nul_basis[0][2] * 3],
+                          [activeData.nul_basis[0][0] * 3, activeData.nul_basis[0][1] * 3, activeData.nul_basis[0][2] * 3],
                         ]}
                         color="#DC2626"
                         lineWidth={3}
@@ -494,7 +521,7 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                         gapSize={0.1}
                       />
                     )}
-                    {fiberP && fiberV && (
+                    {fiberP && fiberV && fiberP.length >= 3 && fiberV.length >= 3 && (
                       <Line
                         points={[
                           [fiberP[0] - fiberV[0] * 3, fiberP[1] - fiberV[1] * 3, fiberP[2] - fiberV[2] * 3],
@@ -514,9 +541,9 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
                 </div>
               </div>
               <RectCanvas2D
-                vertices={data.mapped_vertices}
-                edges={data.edges}
-                highlightPt={data.target_b}
+                vertices={activeData.mapped_vertices}
+                edges={activeData.edges}
+                highlightPt={activeData.target_b}
                 title="Codomain ℝ² · Projected Output (Entire Fiber → Single Point b)"
                 color="#E69F00"
                 darkMode={darkMode}
@@ -527,27 +554,27 @@ export function RectangularView({ darkMode, onError }: RectangularViewProps) {
       )}
 
       {/* Mathematical Breakdown Card */}
-      {data && (
+      {activeData && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-3">
           <div className="rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3.5 py-2.5 text-xs text-blue-900 dark:text-blue-200">
-            {data.theorem_note}
+            {activeData.theorem_note}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <div className="text-xs font-semibold text-slate-500 mb-1">Matrix A &amp; RREF(A)</div>
-              <MathBlock tex={`A = ${data.A_latex} \\sim ${data.rref_latex}`} />
+              <MathBlock tex={`A = ${activeData.A_latex} \\sim ${activeData.rref_latex}`} />
             </div>
             <div>
               <div className="text-xs font-semibold text-slate-500 mb-1">Subspace Bases</div>
               <MathBlock
-                tex={`\\mathcal{B}_{\\text{Col}} = ${data.col_basis_latex}, \\quad \\mathcal{B}_{\\text{Nul}} = ${data.nul_basis_latex}`}
+                tex={`\\mathcal{B}_{\\text{Col}} = ${activeData.col_basis_latex}, \\quad \\mathcal{B}_{\\text{Nul}} = ${activeData.nul_basis_latex}`}
               />
             </div>
             <div>
               <div className="text-xs font-semibold text-slate-500 mb-1">
                 {mode === '3x2' ? 'Preimage Check Ax = b' : 'Parametric Fiber Ax = b'}
               </div>
-              {data.target_parametric_latex && <MathBlock tex={data.target_parametric_latex} />}
+              {activeData.target_parametric_latex && <MathBlock tex={activeData.target_parametric_latex} />}
             </div>
           </div>
         </div>
